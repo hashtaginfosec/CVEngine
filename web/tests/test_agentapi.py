@@ -2135,6 +2135,19 @@ class TriageApiTests(TestCase):
 		self.assertEqual(self.get('routes')[1]['results'][0]['triage']['classification'], 'confirmed')
 		self.assertEqual(self.get('hygiene')[1]['results'][0]['triage']['classification'], 'confirmed')
 
+	def test_list_rows_carry_the_rules_hard_evidence(self):
+		"""Each list row's triage carries the facts the rules set the classification floor from, the same list the detail shows; a finding
+		with no triage row carries an empty list."""
+		self.triaged('likely_false_positive')
+		rows = {m['id']: m for m in self.get('matches')[1]['results']}
+		hard = rows[self.match.id]['triage']['hard_evidence']
+		self.assertTrue(hard)  # in range: a fact the model cannot clear
+		self.assertTrue(all(isinstance(x, str) for x in hard))
+		self.assertEqual(hard, self.get(f'findings/match/{self.match.id}')[1]['ai']['hard_evidence'])
+		from agentapi.services import _triage_brief
+		self.assertEqual(_triage_brief(None)['hard_evidence'], [])
+		self.assertIsInstance(self.get('vulnerabilities')[1]['results'][0]['triage']['hard_evidence'], list)
+
 	def test_work_items_exclude_closed_candidates(self):
 		self.triaged('likely_false_positive')
 		ids = {i['id'] for i in self.get('work')[1]['results']}

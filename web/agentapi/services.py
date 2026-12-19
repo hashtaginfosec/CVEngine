@@ -6010,7 +6010,7 @@ def _triage_brief(t):
     from cveFeed import triage as triage_lib
     if t is None:
         return {'classification': '', 'status': 'untracked', 'validation_status': 'none', 'overridden': False, 'severity_adjust': 0,
-                'first_seen': None, 'last_seen': None}
+                'hard_evidence': [], 'first_seen': None, 'last_seen': None}
     v = t.verdict
     validation_status = ('observed' if t.validation_status == 'clean' and t.validation_steps and
                          all(step.get('result') in ('observed', 'reaffirmed') for step in t.validation_steps)
@@ -6020,6 +6020,9 @@ def _triage_brief(t):
     return {'classification': t.classification, 'status': t.status, 'validation_status': validation_status,
             'overridden': triage_lib.overridden(v, t),
             'severity_adjust': triage_lib.shown_severity_adjust(v, t),
+            # the facts the rules set the classification floor from (cveFeed.triage.hard_evidence), not the model's words: a client can
+            # apply its own rules from the list without reading each finding's detail
+            'hard_evidence': list(t.hard_evidence or []),
             'first_seen': _iso(t.first_seen), 'last_seen': _iso(t.last_seen)}
 
 
