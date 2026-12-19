@@ -14,6 +14,8 @@ import re
 import tempfile
 from urllib.parse import urlparse
 
+from django.db import IntegrityError, transaction
+
 from cvengine_scanner.flags import NUCLEI_DEFAULT_PORTS, host_of
 
 from cveFeed import tech_links
@@ -114,59 +116,41 @@ def scan_targets(scan):
 
 
 def reuse_findings(scan, project, targets):
-    """Copy this project's existing findings for the hosts of ``targets`` (scanned recently by another scan) into ``scan``,
-    so the scan's findings page is complete. Keyed on name and URL, so a finding is never copied twice. Returns
-    (findings copied, hosts they were on)."""
+    """Bring this project's existing findings for the hosts of ``targets`` (scanned recently by another scan) onto ``scan``, so the
+    scan's findings page is complete. The newest row of each finding is moved onto this scan, its host row and its target, as a scan
+    that sees a finding again does (cvengine.tasks.save_vulnerability, cveFeed.finding_lifecycle): it is never copied, so a reuse
+    cannot leave a second open row of the same finding behind. The row keeps its status, history and links; this is no new sighting,
+    so a closed row stays closed. A finding already on this scan is left where it is. Returns (findings brought over, hosts they were on)."""
     from startScan.models import Subdomain, Vulnerability
+    from cveFeed.finding_lifecycle import IDENTITY
     hosts = {host_of({'host': t}) for t in targets}
     hosts.discard('')
     if not hosts:
         return 0, 0
     mine = {s.name: s for s in Subdomain.objects.filter(scan_history=scan, name__in=hosts)}
-    have = set(Vulnerability.objects.filter(scan_history=scan).values_list('name', 'http_url'))
-    # every scan stores its own copy of a finding: only the newest copy of each (name, URL) is read, not all of the history
-    source = Vulnerability.objects.filter(target_domain__project_id=project, subdomain__name__in=hosts) \
-        .exclude(scan_history=scan).select_related('subdomain').order_by('name', 'http_url', '-id').distinct('name', 'http_url') \
-        .prefetch_related(*_COPIED_LINKS)  # the links of each chunk of 500 in one read per kind, not four reads per finding
-    copied, copied_hosts = 0, set()
-    links = {field: [] for field in _COPIED_LINKS}
-    try:
-        for vuln in source.iterator(chunk_size=500):
-            key = (vuln.name, vuln.http_url)
-            if key in have:
-                continue
-            have.add(key)
-            host = vuln.subdomain.name
-            linked = {field: [obj.pk for obj in getattr(vuln, field).all()] for field in _COPIED_LINKS}
-            vuln.pk = None
-            vuln.scan_history, vuln.target_domain, vuln.subdomain = scan, scan.domain, mine.get(host)
-            vuln.endpoint = None
-            vuln.save()
-            for field, ids in linked.items():
-                links[field].extend((vuln.pk, pk) for pk in ids)
-            copied += 1
-            copied_hosts.add(host)
-    finally:  # every copy that was saved gets its links, also when a later one fails
-        _link_copies(links)
-    return copied, len(copied_hosts)
 
-
-# the many to many links a reused finding carries over to its copy
-_COPIED_LINKS = ('tags', 'references', 'cve_ids', 'cwe_ids')
-
-
-def _link_copies(links):
-    """Write the many to many rows of the copied findings: ``links`` is ``{field: [(copy id, linked id)]}``. A copy is a new row with no links of its
-    own, so this is what ``.set()`` per copy wrote, in one insert per kind (batches of 1000) instead of a read and an insert per copy and kind."""
-    from startScan.models import Vulnerability
-    for field, pairs in links.items():
-        if not pairs:
+    def key(values):
+        return tuple(values[k] or '' for k in IDENTITY)
+    have = {key(row) for row in Vulnerability._base_manager.filter(scan_history=scan).values(*IDENTITY)}
+    # the newest row of each finding (an older copy left by a scan before this fix is merged by manage.py dedupe_findings)
+    source = Vulnerability._base_manager.filter(target_domain__project_id=project, subdomain__name__in=hosts) \
+        .exclude(scan_history=scan).order_by('-id').values('id', 'subdomain__name', *IDENTITY)
+    moved, moved_hosts = 0, set()
+    for row in source.iterator(chunk_size=500):
+        found = key(row)
+        if found in have:
             continue
-        m2m = Vulnerability._meta.get_field(field)
-        through = m2m.remote_field.through
-        own = through._meta.get_field(m2m.m2m_field_name()).attname
-        other = through._meta.get_field(m2m.m2m_reverse_field_name()).attname
-        through.objects.bulk_create([through(**{own: copy_id, other: linked_id}) for copy_id, linked_id in pairs], batch_size=1000)
+        have.add(found)
+        host = row['subdomain__name']
+        try:
+            with transaction.atomic():
+                Vulnerability._base_manager.filter(pk=row['id']).update(
+                    scan_history=scan, target_domain=scan.domain, subdomain=mine.get(host), endpoint=None)
+        except IntegrityError:  # this scan filed the same finding meanwhile
+            continue
+        moved += 1
+        moved_hosts.add(host)
+    return moved, len(moved_hosts)
 
 
 def _waiting_message(exc, left):
