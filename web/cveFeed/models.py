@@ -1324,6 +1324,7 @@ class TriageVerdict(models.Model):
     validation_notes = models.JSONField(default=list, blank=True)  # advisory [{kind, note}] from the model, text only
     model = models.CharField(max_length=128, blank=True, default="")
     invalid_output = models.BooleanField(default=False)  # the reply failed validation: stored as needs_validation
+    review_policy = models.JSONField(default=dict, blank=True, db_default=Value({}, output_field=models.JSONField()))  # {layer: hash} of the review policies the answer was asked with (cveFeed.review_policy.ids)
     project = models.ForeignKey("dashboard.Project", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")  # where it was reached
     host = models.CharField(max_length=500, blank=True, default="", db_default="")  # db_default: old code still inserting during an update
     created_at = models.DateTimeField(auto_now_add=True)
@@ -2928,8 +2929,8 @@ class ReviewerSettings(models.Model):
     # the automatic validation of AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes becomes a check that runs on hosts. In 1.3.6 a draft
     # waited for a maintainer and nothing ran it, so this is OFF until a person switches it on in Settings or answers the AI question (FA-5)
     template_validation_enabled = models.BooleanField(default=False, db_default=False)
-    # the operator's review policy (cvengine.ai_prompts.with_policy, docs/AI-REVIEWER.md "Review policy"): appended to the system prompt of the
-    # stages that judge findings (triage, finding review, host review). '' = the built-in prompts unchanged. Only a person changes it, in Settings
+    # the server's review policy (cveFeed.review_policy, docs/AI-REVIEWER.md "Review policies"): appended, before the organization's and the
+    # project's, to the system prompt of the stages that judge findings (triage, finding review, host review). '' = none. Only a person changes it, in Settings
     review_policy = models.TextField(blank=True, default="", db_default="")
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
@@ -2977,6 +2978,7 @@ class FindingReview(models.Model):
     outcome = models.CharField(max_length=10, default="recorded")
     held_reason = models.CharField(max_length=200, blank=True, default="")
     injection = models.JSONField(default=list, blank=True)  # the families of AI-directed text found in the evidence (cveFeed.injection_guard)
+    review_policy = models.JSONField(default=dict, blank=True, db_default=Value({}, output_field=models.JSONField()))  # {layer: hash} of the review policies the answer was asked with (cveFeed.review_policy.ids)
     input_tokens = models.PositiveIntegerField(default=0)
     output_tokens = models.PositiveIntegerField(default=0)
     host_review = models.ForeignKey("cveFeed.HostReview", on_delete=models.SET_NULL, null=True, blank=True, related_name="finding_reviews")  # set when the host review gave this verdict
@@ -3019,6 +3021,7 @@ class HostReview(models.Model):
     step_detail = models.CharField(max_length=300, blank=True, default="", db_default="")
     host_note = models.TextField(blank=True, default="", db_default="")
     injection = models.JSONField(default=list, blank=True)
+    review_policy = models.JSONField(default=dict, blank=True, db_default=Value({}, output_field=models.JSONField()))  # {layer: hash} of the review policies the answer was asked with (cveFeed.review_policy.ids)
     model = models.CharField(max_length=100, blank=True, default="", db_default="")
     input_tokens = models.PositiveIntegerField(default=0, db_default=0)
     output_tokens = models.PositiveIntegerField(default=0, db_default=0)
@@ -3036,6 +3039,26 @@ class HostReview(models.Model):
 
     def __str__(self):
         return f"host review of {self.host} ({self.status})"
+
+
+class ReviewPolicy(models.Model):
+    """The review policy of one organization or one project (docs/AI-REVIEWER.md, "Review policies"): text the AI stages that judge findings
+    follow, after the server's own (``ReviewerSettings.review_policy``) and before nothing more specific than the project's. Exactly one of
+    ``org`` and ``project`` is set. Written only by a person who administers that organization (``cveFeed.review_policy.save``); an empty
+    text deletes the row."""
+
+    org = models.OneToOneField("dashboard.Org", on_delete=models.CASCADE, null=True, blank=True, related_name="+")
+    project = models.OneToOneField("dashboard.Project", on_delete=models.CASCADE, null=True, blank=True, related_name="+")
+    text = models.TextField(blank=True, default="", db_default="")
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("auth.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(project__isnull=False, org__isnull=True) | models.Q(project__isnull=True, org__isnull=False),
+                                              name="reviewpolicy_one_scope")]
+
+    def __str__(self):
+        return f"review policy of {'project ' + str(self.project_id) if self.project_id else 'organization ' + str(self.org_id)}"
 
 
 class AdminAlert(models.Model):

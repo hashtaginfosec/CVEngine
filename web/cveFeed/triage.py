@@ -363,7 +363,7 @@ def signature_for(kind, fields):
 
 # Signature fields that are not evidence about the asset: advisory text and scores from the CVE feed. When only these, or the
 # decision scheme above, change, the finding is reviewed again but keeps what was proven about it until the new verdict lands.
-NON_ASSET_FIELDS = ('intelligence', 'context', 'closure_basis', 'host_text', 'shown')  # what probes and edges said: a new probe result re-asks the question, it does not erase the record
+NON_ASSET_FIELDS = ('intelligence', 'context', 'closure_basis', 'host_text', 'shown', 'policy')  # what probes and edges said: a new probe result re-asks the question, it does not erase the record
 
 
 def evidence_key_for(kind, fields, review_nonce=''):
@@ -374,7 +374,7 @@ def evidence_key_for(kind, fields, review_nonce=''):
     return hashlib.sha1(json.dumps(blob, sort_keys=True, default=str, separators=(',', ':')).encode()).hexdigest()
 
 
-REVALIDATION_IGNORES = ('context', 'host_text')  # what a validation itself writes about the host (probe results, earlier checks)
+REVALIDATION_IGNORES = ('context', 'host_text', 'policy')  # what a validation itself writes about the host (probe results, earlier checks)
 
 
 def revalidation_key(description):
@@ -1219,6 +1219,17 @@ def host_text_key(d):
     return hashlib.sha1(json.dumps(text, sort_keys=True, default=str).encode()).hexdigest()[:16] if any(text) else ''
 
 
+def _policy_digest(project_id):
+    from cveFeed import review_policy
+    memo = _CONTEXT_MEMO.get()
+    if memo is None:
+        return review_policy.scoped_digest(project_id)
+    key = ('review_policy', project_id)
+    if key not in memo:
+        memo[key] = review_policy.scoped_digest(project_id)
+    return memo[key]
+
+
 def describe(finding):
     """The description of a model instance of any triaged kind, with its signature: a dict with kind, facts, payload, signature,
     severity, priority, project_id, domain_id, host, first_seen."""
@@ -1262,6 +1273,11 @@ def describe(finding):
     d.update(base)
     if d['kind'] != 'cve_match':
         d['signature_fields']['shown'] = shown_digest(d)
+    policy = _policy_digest(d['project_id'])
+    if policy:
+        # the organization's and the project's review policies (cveFeed.review_policy): a question asked under other policies is another
+        # question, so its stored answer is never applied here, and changing them asks again. None: the signature it always had
+        d['signature_fields']['policy'] = policy
     d['signature'] = signature_for(d['kind'], d['signature_fields'])
     d['evidence_key'] = evidence_key_for(d['kind'], d['signature_fields'])
     d['first_seen'] = d['first_seen'] or timezone.now()
@@ -1761,14 +1777,14 @@ def _finish_call(call, status):
     return TriageCall.objects.filter(pk=call.pk, status='running').update(status=status, finished_at=timezone.now())
 
 
-def _save_answer(call, kind, signature, outcome, model, origin=None):
+def _save_answer(call, kind, signature, outcome, model, origin=None, review_policy=None):
     from django.db import transaction
     from cveFeed.models import TriageCall
     with transaction.atomic():
         current = TriageCall.objects.select_for_update().get(pk=call.pk)
         if current.status != 'running' or current.expires_at <= timezone.now():
             return None
-        verdict = _store_verdict(kind, signature, outcome, model, origin)
+        verdict = _store_verdict(kind, signature, outcome, model, origin, review_policy)
         current.status, current.finished_at = 'succeeded', timezone.now()
         current.save(update_fields=['status', 'finished_at'])
         return verdict
@@ -1897,16 +1913,17 @@ def _local_checks_answer(job, text):
     return None
 
 
-def _store_verdict(kind, signature, outcome, model, origin=None):
+def _store_verdict(kind, signature, outcome, model, origin=None, review_policy=None):
     """Store the answer for one signature. ``origin`` is ``(project id, host)`` of the finding the model was asked about: a closing answer
-    is reused only there (``closure_reusable``)."""
+    is reused only there (``closure_reusable``). ``review_policy`` is the record of the review policies the question was asked with
+    (``cveFeed.review_policy.ids``; none for an answer no model gave)."""
     from django.db import IntegrityError
 
     from cveFeed.models import TriageVerdict
     fields = {k: outcome[k] for k in ('classification', 'reason', 'model_classification', 'model_reason', 'overridden', 'impact',
                                       'severity_adjust', 'severity_reason', 'remediation', 'validation_notes', 'invalid_output')}
     project_id, host = origin or (None, '')
-    fields.update(project_id=project_id, host=(host or '')[:500])
+    fields.update(project_id=project_id, host=(host or '')[:500], review_policy=dict(review_policy or {}))
     try:
         verdict, _ = TriageVerdict.objects.get_or_create(kind=kind, signature=signature, defaults={**fields, 'model': model[:128]})
     except IntegrityError:
@@ -2496,7 +2513,8 @@ def _triage_answer(job, text):
         settle_validations(job, 'failed')
         return None
     outcome = apply_rules(ctx['finding_kind'], ctx['facts'], parsed)
-    verdict = _save_answer(claim, ctx['kind'], ctx['signature'], outcome, _job_model(job), tuple(ctx['origin'])) if claim else None
+    verdict = _save_answer(claim, ctx['kind'], ctx['signature'], outcome, _job_model(job), tuple(ctx['origin']),
+                           ctx.get('review_policy')) if claim else None
     if verdict is None:
         return None  # the claim was given up meanwhile: the rows stay pending and the sweep asks again
     released = []

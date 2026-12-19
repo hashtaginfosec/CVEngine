@@ -219,6 +219,10 @@ def review_key(triage, fingerprint):
     mark = getattr(triage, 'notes_mark', 0)
     if mark:  # a new operator note queued it again (cveFeed.notes.queue_rereview); a finding with no note keeps the key it always had
         basis += f'|n{mark}'
+    from cveFeed import review_policy
+    policy = review_policy.scoped_digest(triage.project_id)
+    if policy:  # the organization's and the project's review policies: changing them reviews the project's findings again; none, the same key
+        basis += f'|p{policy}'
     return hashlib.sha1(basis.encode()).hexdigest()
 
 
@@ -538,12 +542,14 @@ def build_packet(triage, key):
         },
         'operator_notes': operator_notes,
     })
-    # the operator's review policy, which the container appends to its system prompt (ai_prompts.with_policy): sent only when there is one,
-    # so a packet without it is the same as before and an older container, which ignores the key, reviews as it always did
-    from cvengine import ai_prompts
-    policy = ai_prompts.clean_policy(settings_row().review_policy)
-    if policy:
-        packet['review_policy'] = policy
+    # the review policies of the server, the organization and the project (cveFeed.review_policy), which the container appends to its system
+    # prompt (ai_prompts.with_policies), and their record, which it sends back with the verdict: sent only when one is set, so a packet without
+    # them is the same as before and an older container, which ignores the keys, reviews as it always did
+    from cveFeed import review_policy
+    found = review_policy.layers(triage.project_id)
+    if found:
+        packet['review_policies'] = found
+        packet['review_policy_ids'] = review_policy.ids(found)
     return packet
 
 
@@ -632,8 +638,11 @@ def _parse_verdict(body):
     notes_effect = body.get('notes_effect') or ''
     if notes_effect not in ('',) + NOTES_EFFECTS:
         raise VerdictError('notes_effect must be one of ' + ', '.join(NOTES_EFFECTS))
+    from cveFeed import review_policy
     return {'verdict': verdict, 'confidence': confidence, 'reason_code': reason_code, 'review_key': key, 'notes_effect': notes_effect,
             'note': body.get('note'), 'model': str(body.get('model') or '')[:100],
+            # the record of the policies the packet carried, as the container sends it back (None: not sent or not one it could have had)
+            'review_policy': review_policy.valid_ids(body.get('review_policy')),
             'input_tokens': count('input_tokens'), 'output_tokens': count('output_tokens')}
 
 
@@ -672,6 +681,19 @@ def apply_verdict(ref, body, now=None):
 
 HOST_DECIDES = 'the host review does not close findings by itself: a person decides'  # held reason: a host review's false positive while ReviewerSettings.host_review_auto_close is off
 CONTRADICTS = 'contradicts the earlier verdict on this state'  # held reason: a host review would close what an earlier review called real
+
+
+def _policy_record(triage, parsed, host_review):
+    """The review policies a verdict was reached under (``cveFeed.review_policy.ids``): those of the host review that gave it, else those the
+    reviewer container says its packet carried, else (an older container) those in force now. The review key holds the organization's and
+    the project's layers, so a verdict on a packet built under others is refused before it gets here."""
+    from cveFeed import review_policy
+    if host_review is not None:
+        return dict(host_review.review_policy or {})
+    sent = parsed.get('review_policy')
+    if sent is not None:
+        return sent
+    return review_policy.ids(review_policy.layers(triage.project_id))
 
 
 def apply_finding_verdict(triage, parsed, key, host_review=None, extra_injection=(), extra_markers=(), now=None):
@@ -739,7 +761,8 @@ def apply_finding_verdict(triage, parsed, key, host_review=None, extra_injection
         review = FindingReview.objects.create(
             triage=triage, project_id=triage.project_id, review_key=key, verdict=parsed['verdict'], confidence=parsed['confidence'],
             reason_code=parsed['reason_code'], note=note, model=model, outcome=outcome, held_reason=held[:200], injection=injection,
-            input_tokens=parsed['input_tokens'], output_tokens=parsed['output_tokens'], host_review=host_review)
+            input_tokens=parsed['input_tokens'], output_tokens=parsed['output_tokens'], host_review=host_review,
+            review_policy=_policy_record(triage, parsed, host_review))
         if outcome == 'closed':
             text = f"{CLOSE_PREFIX} ({model or 'model not reported'}) found this is a false positive. {note}".strip()
             text = closure.clip_note(text)

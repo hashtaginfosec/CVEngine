@@ -640,6 +640,54 @@ function openOrgExcludedAddresses(o) {
   });
 }
 
+// "Review policy": what the AI stages that judge findings follow for this organization or project (docs/AI-REVIEWER.md "Review policies"),
+// after the server's policy (Settings > AI reviewer) and, for a project, after its organization's. Changing it has the findings asked again.
+function openReviewPolicy(title, path, scope) {
+  dialog(`${title}: review policy`, async (body, close) => {
+    const data = await api("GET", path);
+    body.append(
+      el(
+        "p",
+        "note",
+        scope === "project"
+          ? "The AI triage, finding review and host review of this project follow this policy, after the server's and the organization's. Where they differ, this one wins. No policy changes how the AI treats scanned data or how it answers. Saving a change has this project's findings reviewed again, within the daily limits."
+          : "The AI triage, finding review and host review of every project in this organization follow this policy, after the server's. A project's own policy wins over it. No policy changes how the AI treats scanned data or how it answers. Saving a change has the organization's findings reviewed again, within the daily limits.",
+      ),
+    );
+    const shown = (label, value) => {
+      if (!value) return;
+      const block = el("pre", "note", value);
+      block.style.whiteSpace = "pre-wrap";
+      body.append(field(label, block));
+    };
+    if (scope === "project") {
+      shown("Server policy (read only here)", data.server_policy);
+      shown("Organization policy (read only here)", data.organization_policy);
+    }
+    const max = data.review_policy_max || 4000;
+    const policy = Object.assign(
+      el("textarea", "", null, { rows: "8", maxlength: String(max), spellcheck: "true", placeholder: "Empty: no policy at this level." }),
+      { value: data.review_policy || "" },
+    );
+    const count = el("span", "note");
+    const recount = () => (count.textContent = `${policy.value.length} of ${max} characters`);
+    policy.addEventListener("input", recount);
+    recount();
+    body.append(field(scope === "project" ? "This project's policy" : "This organization's policy", policy), count);
+    const actions = el("div", "actions");
+    actions.append(
+      el("span", "grow"),
+      button("Cancel", async () => close(), "btn ghost"),
+      button("Save", async () => {
+        await api("PUT", path, { review_policy: policy.value });
+        toast(policy.value.trim() ? "Review policy saved" : "Review policy removed");
+        close();
+      }),
+    );
+    body.append(actions);
+  });
+}
+
 function openOrgApiKeyEditor(o, svc, onSaved) {
   dialog(`${o.name}: ${svc.label}`, (body, close) => {
     if (svc.retired) body.append(el("p", "note", svc.retired));
@@ -756,6 +804,7 @@ async function orgsTab(panel) {
       ),
       button("API keys", () => openOrgApiKeys(o), "btn ghost sm"),
       button("Addresses we must never scan", () => openOrgExcludedAddresses(o), "btn ghost sm"),
+      button("Review policy", () => openReviewPolicy(o.name, `${A}/orgs/${o.id}/review-policy`, "organization"), "btn ghost sm"),
     );
     if (me.is_superuser) {
       row.append(
@@ -877,6 +926,7 @@ async function projectsTab(panel) {
                 style:
                   "display:inline-flex;align-items:center;text-decoration:none",
               }),
+              button("Review policy", () => openReviewPolicy(p.name, `${A}/projects/${p.id}/review-policy`, "project"), "btn ghost sm"),
               button(
                 "Delete",
                 async () => {

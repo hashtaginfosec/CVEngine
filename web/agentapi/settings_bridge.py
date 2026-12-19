@@ -191,6 +191,9 @@ def _only_clears(values):
     return isinstance(values, dict) and bool(values) and all(isinstance(v, dict) and set(v) == {'clear'} and v['clear'] is True for v in values.values())
 AI_PROBE_PER_HOUR = 6
 NOT_EXPOSED[('admin', 'openvas')] = 'the same add-on settings as the openvas entry (settings table).'
+NOT_EXPOSED[('admin', 'orgs/(?P<org_id>\\d+)/review-policy')] = ('a review policy changes what the AI closes: only a person changes it, '
+                                                              'in Administration (cveFeed.review_policy refuses an agent).')
+NOT_EXPOSED[('admin', 'projects/(?P<project_id>\\d+)/review-policy')] = NOT_EXPOSED[('admin', 'orgs/(?P<org_id>\\d+)/review-policy')]
 IDENTITY_ROUTES_NOT_YET = ('users', 'memberships', 'orgs', 'projects')  # people, roles and organizations: a separate slice, owner to say how far an agent may go
 
 

@@ -1348,6 +1348,7 @@ def reviewer_put(request):
     data = _body(request)
     row = reviewer.settings_row()
     fields = []
+    policy_id = None  # the hash of a new server policy, for the audit row
     for name in ('enabled', 'auto_close'):
         if name in data:
             if not isinstance(data[name], bool):
@@ -1388,18 +1389,16 @@ def reviewer_put(request):
         row.template_validation_enabled = data['template_validation_enabled']
         fields.append('template_validation_enabled')
     if 'review_policy' in data:
-        # the operator's review policy (cvengine.ai_prompts.with_policy): it changes what the AI calls a false positive, and so what the reviewer
-        # closes by itself, so only a person sets it, in Settings in the web interface. Empty: the built-in prompts, unchanged
-        from cvengine import ai_prompts
-        if not isinstance(data['review_policy'], str):
-            raise SettingsError(400, 'review_policy must be text (empty for none)')
-        value = ai_prompts.clean_policy(data['review_policy'])
-        if len(value) > ai_prompts.POLICY_MAX:
-            raise SettingsError(400, f'the review policy is at most {ai_prompts.POLICY_MAX} characters (this one has {len(value)})')
-        if ai_prompts.POLICY_BEGIN in value or ai_prompts.POLICY_END in value:
-            raise SettingsError(400, 'the review policy cannot contain the markers cvENGINE puts around it')
+        # the server's layer of the review policies (cveFeed.review_policy): the same checks as an organization's or a project's
+        from cveFeed import review_policy
+        try:
+            value = review_policy.check(data['review_policy'])
+        except review_policy.PolicyError as exc:
+            raise SettingsError(exc.status, exc.message) from None
         if via_agent and value != row.review_policy:
             raise SettingsError(403, 'the review policy changes what the AI closes: only a person changes it, in Settings in the web interface')
+        if value != row.review_policy:
+            policy_id = review_policy.ids({'server': value}).get('server', '')
         row.review_policy = value
         fields.append('review_policy')
     if 'host_review_auto_close' in data:
@@ -1448,7 +1447,8 @@ def reviewer_put(request):
             row.updated_by = request.user
         row.save(update_fields=fields + (['updated_by'] if by_person else []) + ['updated_at'])
         from cveFeed.admin_api import audit
-        audit(request.user, 'settings.reviewer', 'AI reviewer settings', fields=fields)
+        audit(request.user, 'settings.reviewer', 'AI reviewer settings', fields=fields,
+              **({'policy_id': policy_id} if 'review_policy' in fields and policy_id is not None else {}))
     return reviewer_get(request)
 
 

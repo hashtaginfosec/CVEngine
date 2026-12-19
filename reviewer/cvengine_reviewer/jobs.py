@@ -92,8 +92,8 @@ def review_one(server, provider, packet):
     """Review one packet and send the verdict. Returns the server's answer, or None when the model gave no usable answer (reported to the
     server, which keeps the finding out of the queue for a day) or a call failed (the lease runs out and it is handed out again later)."""
     try:
-        # the built-in prompt, with the operator's review policy appended when the server sent one (``prompts.with_policy``)
-        text, usage, model = measured_call(server, 'finding_review', provider, prompts.with_policy(prompts.REVIEW_SYSTEM, packet.get('review_policy')),
+        # the built-in prompt, with the review policies appended when the server sent any (``prompts.with_policies``: server, organization, project)
+        text, usage, model = measured_call(server, 'finding_review', provider, prompts.with_policies(prompts.REVIEW_SYSTEM, packet.get('review_policies')),
                                            review_message(packet), prompts.REVIEW_SCHEMA, REVIEW_MAX_TOKENS, effort='medium')
         answer = guard.parse_reply(text, prompts.REVIEW_REPLY_SCHEMA)
     except llm.ModelError as exc:
@@ -105,7 +105,9 @@ def review_one(server, provider, packet):
         return None
     body = {'review_key': packet.get('review_key'), 'verdict': answer['verdict'], 'confidence': answer['confidence'],
             'reason_code': answer['reason_code'], 'note': guard.scrub(answer['note'], NOTE_LIMIT), 'model': str(model)[:100],
-            **({'notes_effect': answer['notes_effect']} if answer.get('notes_effect') else {}), 'usage': usage}
+            **({'notes_effect': answer['notes_effect']} if answer.get('notes_effect') else {}), 'usage': usage,
+            # which policies the verdict was reached under, as the server named them in the packet: it keeps the record with the verdict
+            **({'review_policy': packet['review_policy_ids']} if isinstance(packet.get('review_policy_ids'), dict) else {})}
     return server.verdict(packet.get('ref'), body)
 
 

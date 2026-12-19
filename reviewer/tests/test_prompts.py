@@ -101,23 +101,33 @@ if __name__ == '__main__':
 
 
 class PolicyTests(unittest.TestCase):
-    """The operator's review policy the server sends with a packet (``review_policy``): appended to the system prompt in its section; without
-    it the prompt is REVIEW_SYSTEM itself (the server's tests/test_review_policy.py compares this copy of with_policy with its own)."""
-    POLICY = "We aren't pentesting, version matching is sufficient evidence as proof."
+    """The review policies the server sends with a packet (``review_policies``, by layer, and their record ``review_policy_ids``): appended
+    to the system prompt, each in its own section, most general first; without them the prompt is REVIEW_SYSTEM itself (the server's
+    tests/test_review_policy.py compares this copy of with_policies with its own). The record goes back with the verdict."""
+    SERVER = 'A version inside the affected range is enough to call a finding confirmed.'
+    PROJECT = 'This project is a test lab: treat a self-signed certificate as expected.'
+    IDS = {'server': '0123456789abcdef', 'project': 'fedcba9876543210'}
 
-    def system_sent(self, packet):
+    def run_packet(self, packet):
+        server = FakeServer()
         with mock.patch.object(llm, 'call', return_value=(ANSWER, {'input_tokens': 1, 'output_tokens': 1}, 'm')) as call:
-            jobs.review_one(FakeServer(), PROVIDER, packet)
-        return call.call_args[0][1]
+            jobs.review_one(server, PROVIDER, packet)
+        return call.call_args[0][1], server.verdicts[-1]
 
-    def test_no_policy_sends_the_built_in_prompt(self):
-        self.assertIs(self.system_sent(PACKET), prompts.REVIEW_SYSTEM)
-        self.assertIs(self.system_sent({**PACKET, 'review_policy': '  '}), prompts.REVIEW_SYSTEM)
+    def test_no_policy_sends_the_built_in_prompt_and_no_record(self):
+        for packet in (PACKET, {**PACKET, 'review_policies': {}}, {**PACKET, 'review_policies': {'server': '  '}},
+                       {**PACKET, 'review_policy': self.SERVER}):  # the single policy of an earlier server is not read
+            system, verdict = self.run_packet(packet)
+            self.assertIs(system, prompts.REVIEW_SYSTEM)
+            self.assertNotIn('review_policy', verdict)
 
-    def test_a_policy_is_appended_between_its_markers_after_the_built_in_prompt(self):
-        system = self.system_sent({**PACKET, 'review_policy': self.POLICY})
+    def test_the_policies_are_appended_in_their_sections_after_the_built_in_prompt(self):
+        system, verdict = self.run_packet({**PACKET, 'review_policies': {'project': self.PROJECT, 'server': self.SERVER},
+                                           'review_policy_ids': self.IDS})
         self.assertTrue(system.startswith(prompts.REVIEW_SYSTEM + '\n\n' + prompts.POLICY_INTRO))
-        self.assertTrue(system.endswith(f'{prompts.POLICY_BEGIN}\n{self.POLICY}\n{prompts.POLICY_END}'))
+        self.assertTrue(system.endswith(f'=== BEGIN SERVER REVIEW POLICY ===\n{self.SERVER}\n=== END SERVER REVIEW POLICY ===\n'
+                                        f'=== BEGIN PROJECT REVIEW POLICY ===\n{self.PROJECT}\n=== END PROJECT REVIEW POLICY ==='))
+        self.assertEqual(verdict['review_policy'], self.IDS)
 
-    def test_the_policy_never_reaches_the_user_message(self):
-        self.assertNotIn('pentesting', jobs.review_message({**PACKET, 'review_policy': self.POLICY}))
+    def test_the_policies_never_reach_the_user_message(self):
+        self.assertNotIn('test lab', jobs.review_message({**PACKET, 'review_policies': {'project': self.PROJECT}}))

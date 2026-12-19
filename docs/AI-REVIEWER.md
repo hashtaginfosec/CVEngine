@@ -380,14 +380,24 @@ The page has one **Connection** block (provider, API key, address, and a status 
 | **Finding review** | `review_model` | The finding review job. | One larger request per finding, up to the daily cap: a stronger model costs the most here. |
 | **Operations check** | `ops_model` | The operations check job. | A few small requests a day. |
 
-### Review policy
+### Review policies
 
-**Review policy** in the **AI reviewer** card (`review_policy` in `GET`/`PUT /cve/api/settings/reviewer`, at most 4000 characters) is your own text about how findings are judged on this server. For example: "A product version inside the affected range is enough to confirm a finding. A lack of private data or of a working exploit lowers the severity; it does not make the finding a false positive."
+A review policy is your own text about how findings are judged. There are three levels, each at most 4000 characters and empty by default:
 
-- **Where it goes.** At the end of the system prompt of the stages that call a finding real or a false positive: `finding_triage` (and its repair), `finding_review` and `host_review` (and its repair), after a fixed introduction and between two markers (`with_policy` in `web/cvengine/ai_prompts.py`; the container holds a copy and a test compares them). The other stages never get it.
-- **What it can change.** The model is told to follow it over the built-in guidance on what makes a finding real or a false positive, on how much evidence is enough and on confidence. It is told that the policy never changes how data from hosts, scanners and feeds is treated (always data) or the answer format. The server's own close rules (`close_gate`: hard evidence, a person's work, planted text) still hold whatever the model answers.
-- **Empty is the default**, and then every prompt is exactly as before. A triage or host review job takes the policy in force when it is queued; the finding review packet carries the policy in force when it is handed out (an older container ignores it).
-- **Only a person changes it**, in the web interface: an agent's change is refused (403), because the policy changes what the reviewer closes by itself. Changing it changes the system prompt, so the provider's prompt cache starts again once.
+| Level | Where | API |
+| --- | --- | --- |
+| Server | **Review policy** in the **AI reviewer** card of Settings | `review_policy` in `GET`/`PUT /cve/api/settings/reviewer` |
+| Organization | **Review policy** on the organization's row in Administration > Organizations | `GET`/`PUT /cve/api/admin/orgs/<id>/review-policy` |
+| Project | **Review policy** on the project's row in Administration > Projects | `GET`/`PUT /cve/api/admin/projects/<id>/review-policy` (the `GET` also shows the organization's and the server's) |
+
+For example: "A product version inside the affected range is enough to confirm a finding. A lack of private data or of a working exploit lowers the severity; it does not make the finding a false positive."
+
+- **Where they go.** At the end of the system prompt of the stages that call a finding real or a false positive: `finding_triage` (and its repair), `finding_review` and `host_review` (and its repair). After a fixed introduction, each policy that applies to the finding's project gets its own marked section, server first, then the organization, then the project (`with_policies` in `web/cvengine/ai_prompts.py`; the container holds a copy and a test compares them). The other stages never get them.
+- **Which one wins.** The model is told to follow the policies over the built-in guidance on what makes a finding real or a false positive, on how much evidence is enough and on confidence, and, where two policies differ, the more specific one: the project's over the organization's, either over the server's. It is told that no policy changes how data from hosts, scanners and feeds is treated (always data) or the answer format. The server's own close rules (`close_gate`: hard evidence, a person's work, planted text) still hold whatever the model answers. A policy cannot contain a line shaped like the section markers.
+- **What each answer records.** Each stored triage answer, finding review and host review keeps `review_policy`: a short hash of each policy it was asked with (`{"server": ..., "project": ...}`). Each change of a policy writes an audit row (`review_policy.update`) with the hash of its new text, so a hash on a verdict tells which text was in force.
+- **Changing one asks again.** The organization and project policies are part of what a stored triage answer and a finding review are keyed on, so a project never takes another project's answer reached under other policies, and changing either has that project's findings triaged and reviewed again, within the daily limits. A project with neither keeps exactly the keys it had. The server's policy is in no key: changing it applies to the questions asked from then on.
+- **Empty is the default**, and then every prompt is exactly as before. A triage or host review job takes the policies in force when it is queued; the finding review packet carries the policies in force when it is handed out (`review_policies` and `review_policy_ids`; an older container ignores them).
+- **Only a person changes them**, in the web interface: an agent's change is refused (403), and the agent API does not offer the organization and project routes, because a policy changes what the reviewer closes by itself. Changing one changes the system prompt, so the provider's prompt cache starts again once.
 
 ### Which model each stage uses
 

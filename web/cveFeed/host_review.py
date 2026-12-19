@@ -693,8 +693,10 @@ def request(project, host, priority=5, now=None):
     except ValueError as exc:
         _finish(review, 'failed', f'failed: the job could not be queued ({str(exc)[:100]})')
         raise HostReviewRefused('the review could not be queued', 409) from exc
-    HostReview.objects.filter(pk=review.pk).update(ai_job=job)
-    review.ai_job = job
+    # the review policies the job asks with (cveFeed.review_policy), kept on the review and on each verdict it gives (reviewer._policy_record)
+    policy = dict((job.context or {}).get('review_policy') or {})
+    HostReview.objects.filter(pk=review.pk).update(ai_job=job, review_policy=policy)
+    review.ai_job, review.review_policy = job, policy
     return review
 
 

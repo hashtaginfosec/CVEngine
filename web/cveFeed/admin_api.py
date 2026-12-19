@@ -586,10 +586,58 @@ def projects_move(request, actor, project_id):
     dest = _need_org(actor, data.get('org_id'))
     try:
         if data.get('confirm') is True:
-            return project_move.move(actor, project, dest, data.get('name'))
+            moved = project_move.move(actor, project, dest, data.get('name'))
+            from cveFeed import review_policy
+            review_policy.forget()  # the project now takes the new organization's review policy
+            return moved
         return project_move.plan(project, dest, data.get('name'))
     except project_move.MoveError as exc:
         raise AdminError(exc.status, exc.message, **exc.extra) from None
+
+
+# --- review policies ------------------------------------------------------------------------------
+
+def _policy_project(actor, project_id):
+    project = Project.objects.filter(pk=project_id).select_related('org').first() if str(project_id).isdigit() else None
+    if not project or not project.org_id or not roles.can_manage_org(actor, project.org_id):
+        raise AdminError(404, 'project not found')
+    return project
+
+
+def _policy_put(request, **scope):
+    from cveFeed import review_policy
+    data = _body(request)
+    if 'review_policy' not in data:
+        raise AdminError(400, 'send review_policy (empty to remove it)')
+    try:
+        return review_policy.save(request, data['review_policy'], **scope)
+    except review_policy.PolicyError as exc:
+        raise AdminError(exc.status, exc.message) from None
+
+
+def org_review_policy_get(request, actor, org_id):
+    """The organization's review policy (cveFeed.review_policy): what the AI stages that judge findings follow in every project of it, after
+    the server's and before the project's own."""
+    from cveFeed import review_policy
+    return review_policy.read(org=_need_org(actor, org_id))
+
+
+def org_review_policy_put(request, actor, org_id):
+    """Body {review_policy}: set it, or remove it with ''. A person only: an agent's request that would change it is refused (403)."""
+    return _policy_put(request, org=_need_org(actor, org_id))
+
+
+def project_review_policy_get(request, actor, project_id):
+    """The project's own review policy, and the organization's and the server's it comes after (read only here)."""
+    from cveFeed import review_policy
+    project = _policy_project(actor, project_id)
+    org_text, _ = review_policy.scoped_texts(project.pk)
+    return {**review_policy.read(project=project), 'organization_policy': org_text, 'server_policy': review_policy.server_text()}
+
+
+def project_review_policy_put(request, actor, project_id):
+    """Body {review_policy}: set it, or remove it with ''. A person only: an agent's request that would change it is refused (403)."""
+    return _policy_put(request, project=_policy_project(actor, project_id))
 
 
 # --- timings (App Admin) --------------------------------------------------------------------------
@@ -1083,6 +1131,9 @@ ROUTES = [
     ('GET', r'projects', projects_list), ('POST', r'projects', projects_create),
     ('DELETE', r'projects/(?P<project_id>\d+)', projects_delete),
     ('POST', r'projects/(?P<project_id>\d+)/move', projects_move),
+    ('GET', r'orgs/(?P<org_id>\d+)/review-policy', org_review_policy_get), ('PUT', r'orgs/(?P<org_id>\d+)/review-policy', org_review_policy_put),
+    ('GET', r'projects/(?P<project_id>\d+)/review-policy', project_review_policy_get),
+    ('PUT', r'projects/(?P<project_id>\d+)/review-policy', project_review_policy_put),
     ('GET', r'timings', timings_get), ('PUT', r'timings', timings_put),
     ('GET', r'audit', audit_list),
     ('GET', r'api-calls', api_calls_list),

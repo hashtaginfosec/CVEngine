@@ -128,7 +128,7 @@ function reviewerPanel(r, markDirty) {
   const hours = text((r.ops_hours || []).join(", "), { placeholder: (r.default_ops_hours || []).join(", ") });
   // the AI host review (docs/AI-REVIEWER.md "Host review"): off until a person turns it on here, because every review is a billed AI call
   // AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes runs on hosts; off until a person turns it on
-  // the operator's review policy (docs/AI-REVIEWER.md "Review policy"): added to the prompts of the AI triage, the finding review and the host review
+  // the operator's review policy (docs/AI-REVIEWER.md "Review policies"): added to the prompts of the AI triage, the finding review and the host review
   const policyMax = r.review_policy_max || 4000;
   const policy = Object.assign(el("textarea", "", null, { rows: "6", maxlength: String(policyMax), spellcheck: "true",
     placeholder: "Empty: the built-in guidance only. For example: A product version inside the affected range is enough to confirm a finding." }),
