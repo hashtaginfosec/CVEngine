@@ -1319,11 +1319,13 @@ MODEL_NAME = re.compile(r'^[A-Za-z0-9._:/@+-]{0,100}$')
 def reviewer_get(request):
     from agentapi import builtin_reviewer
     from cveFeed import ai_jobs, host_review, reviewer
+    from cvengine import ai_prompts
     from dashboard.models import Project
     row, provider = reviewer.settings_row(), reviewer.provider_row()
     out = {'enabled': row.enabled, 'env_enabled': reviewer.env_enabled(), 'review_model': row.review_model, 'ops_model': row.ops_model,
            'auto_close': row.auto_close, 'review_daily_max': row.review_daily_max, 'ops_hours': reviewer.ops_hours(row),
            'template_validation_enabled': row.template_validation_enabled,
+           'review_policy': row.review_policy, 'review_policy_max': ai_prompts.POLICY_MAX,
            'host_review_enabled': row.host_review_enabled, 'host_review_auto_close': row.host_review_auto_close, 'host_review_daily_max': row.host_review_daily_max,
            'host_review_auto_per_project_day': row.host_review_auto_per_project_day, 'host_reviews_today': host_review.reviews_today(),
            'host_review_projects': [{'slug': p.slug, 'name': p.name, 'mode': mode} for p, mode in host_review.modes_of(Project.objects.order_by('name')[:500])],
@@ -1385,6 +1387,21 @@ def reviewer_put(request):
             raise SettingsError(403, 'AI-written checks are validated with AI calls the provider bills, and then run on hosts: only a person switches that on, in Settings in the web interface')
         row.template_validation_enabled = data['template_validation_enabled']
         fields.append('template_validation_enabled')
+    if 'review_policy' in data:
+        # the operator's review policy (cvengine.ai_prompts.with_policy): it changes what the AI calls a false positive, and so what the reviewer
+        # closes by itself, so only a person sets it, in Settings in the web interface. Empty: the built-in prompts, unchanged
+        from cvengine import ai_prompts
+        if not isinstance(data['review_policy'], str):
+            raise SettingsError(400, 'review_policy must be text (empty for none)')
+        value = ai_prompts.clean_policy(data['review_policy'])
+        if len(value) > ai_prompts.POLICY_MAX:
+            raise SettingsError(400, f'the review policy is at most {ai_prompts.POLICY_MAX} characters (this one has {len(value)})')
+        if ai_prompts.POLICY_BEGIN in value or ai_prompts.POLICY_END in value:
+            raise SettingsError(400, 'the review policy cannot contain the markers cvENGINE puts around it')
+        if via_agent and value != row.review_policy:
+            raise SettingsError(403, 'the review policy changes what the AI closes: only a person changes it, in Settings in the web interface')
+        row.review_policy = value
+        fields.append('review_policy')
     if 'host_review_auto_close' in data:
         if not isinstance(data['host_review_auto_close'], bool):
             raise SettingsError(400, 'host_review_auto_close must be true or false')

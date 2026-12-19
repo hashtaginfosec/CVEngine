@@ -128,6 +128,11 @@ function reviewerPanel(r, markDirty) {
   const hours = text((r.ops_hours || []).join(", "), { placeholder: (r.default_ops_hours || []).join(", ") });
   // the AI host review (docs/AI-REVIEWER.md "Host review"): off until a person turns it on here, because every review is a billed AI call
   // AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes runs on hosts; off until a person turns it on
+  // the operator's review policy (docs/AI-REVIEWER.md "Review policy"): added to the prompts of the AI triage, the finding review and the host review
+  const policyMax = r.review_policy_max || 4000;
+  const policy = Object.assign(el("textarea", "", null, { rows: "6", maxlength: String(policyMax), spellcheck: "true",
+    placeholder: "Empty: the built-in guidance only. For example: A product version inside the affected range is enough to confirm a finding." }),
+  { value: r.review_policy || "" });
   const tmplOn = check("Validate AI-written checks automatically (two AI calls per draft; a check that passes then runs on hosts)", r.template_validation_enabled);
   const hostOn = check("Review whole hosts with the AI (one AI call per changed host)", r.host_review_enabled);
   const hostClose = check("Let the host review close false positives by itself (off: a person closes them, with one click on the host page)", r.host_review_auto_close);
@@ -173,6 +178,8 @@ function reviewerPanel(r, markDirty) {
     close.wrap,
     field("Findings reviewed per day at most", daily),
     field("Operations check hours (UTC, comma separated)", hours),
+    field(`Review policy (at most ${policyMax} characters)`, policy,
+      "How findings are judged on this server, in your own words. It is added to the prompts of the AI triage, the finding review and the host review, and the AI follows it over the built-in guidance on evidence and verdicts. It never changes how data from scanned hosts is treated. Only a person changes it here."),
     tmplOn.wrap,
     el("h3", "sec", "AI review of whole hosts"),
     el("p", "note", "The AI reads every open finding of a host together, says which look real and which look like false positives, and picks one next step. It is off until you turn it on. Every review is an AI call that your AI provider bills you for (up to the daily limit below), so it stays off on a fresh install and after an update. Each project then chooses on the host page whether the AI only recommends a step (the default) or starts safe read-only steps by itself."),
@@ -189,7 +196,7 @@ function reviewerPanel(r, markDirty) {
     draw,
     body() {
       const list = hours.value.split(",").map((h) => h.trim()).filter(Boolean).map(Number);
-      return { enabled: on.box.checked, auto_close: close.box.checked, review_daily_max: Number(daily.value), ops_hours: list,
+      return { enabled: on.box.checked, auto_close: close.box.checked, review_daily_max: Number(daily.value), ops_hours: list, review_policy: policy.value,
         template_validation_enabled: tmplOn.box.checked, host_review_enabled: hostOn.box.checked, host_review_auto_close: hostClose.box.checked, host_review_daily_max: Number(hostDaily.value),
         ...(chosen.size ? { host_review_modes: Object.fromEntries(chosen) } : {}) };
     },

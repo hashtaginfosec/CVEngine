@@ -198,6 +198,13 @@ def _clean_parts(parts):
     return out
 
 
+def review_policy():
+    """The operator's review policy (``ReviewerSettings.review_policy``), '' when none is set. Read when a job is queued, so a job asks with
+    the policy in force at that moment, and the one retry of a reply that was not valid asks with the same prompt."""
+    from cveFeed.models import ReviewerSettings
+    return ReviewerSettings.objects.order_by('pk').values_list('review_policy', flat=True).first() or ''
+
+
 def enqueue(kind, stage, *, system, parts, schema=None, options=None, image=None, context=None, project=None, dedupe='', priority=5):
     """Queue one model call. Returns the job, or the open job already queued for the same ``(kind, dedupe)``."""
     from cveFeed.models import AIJob
@@ -213,6 +220,9 @@ def enqueue(kind, stage, *, system, parts, schema=None, options=None, image=None
     options = {'max_tokens': STAGE_ANSWER_CAPS.get(stage), 'retry_truncated': True, 'cache_ttl': ttl if ttl in ('5m', '1h') else None,
                **dict(options or {})}
     options = {k: v for k, v in options.items() if v is not None}
+    from cvengine import ai_prompts
+    if stage in ai_prompts.POLICY_STAGES:  # a stage that judges findings gets the operator's review policy (empty: the prompt is unchanged)
+        system = ai_prompts.with_policy(str(system), review_policy())
     packet = {'system': str(system), 'parts': _clean_parts(parts), 'schema': schema, 'options': options}
     if len(json.dumps(packet, default=str)) > PACKET_MAX:
         raise ValueError('the job is too large')

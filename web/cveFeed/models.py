@@ -2928,6 +2928,9 @@ class ReviewerSettings(models.Model):
     # the automatic validation of AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes becomes a check that runs on hosts. In 1.3.6 a draft
     # waited for a maintainer and nothing ran it, so this is OFF until a person switches it on in Settings or answers the AI question (FA-5)
     template_validation_enabled = models.BooleanField(default=False, db_default=False)
+    # the operator's review policy (cvengine.ai_prompts.with_policy, docs/AI-REVIEWER.md "Review policy"): appended to the system prompt of the
+    # stages that judge findings (triage, finding review, host review). '' = the built-in prompts unchanged. Only a person changes it, in Settings
+    review_policy = models.TextField(blank=True, default="", db_default="")
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
 

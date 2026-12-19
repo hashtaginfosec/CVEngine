@@ -516,7 +516,7 @@ def build_packet(triage, key):
     # instructions, so it travels apart from TRUSTED and the container fences it on its own (OPERATOR_NOTES)
     operator_notes = notes_lib.for_review(triage.project_id, AUDIT_KIND.get(kind, kind), [finding.pk] + _copies(kind, finding), triage.host)
     # the same secret masking every queued AI job gets (ai_jobs._clean_parts): this packet goes to the reviewer container without the queue
-    return _redact({
+    packet = _redact({
         'ref': f't{triage.pk}', 'review_key': key, 'kind': kind,
         'trusted': {
             'heat': heat, 'heat_reason': str(heat_reason or '')[:300],
@@ -538,6 +538,13 @@ def build_packet(triage, key):
         },
         'operator_notes': operator_notes,
     })
+    # the operator's review policy, which the container appends to its system prompt (ai_prompts.with_policy): sent only when there is one,
+    # so a packet without it is the same as before and an older container, which ignores the key, reviews as it always did
+    from cvengine import ai_prompts
+    policy = ai_prompts.clean_policy(settings_row().review_policy)
+    if policy:
+        packet['review_policy'] = policy
+    return packet
 
 
 def next_packets(limit=PACKET_LIMIT, now=None):

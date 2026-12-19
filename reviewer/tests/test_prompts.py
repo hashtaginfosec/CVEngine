@@ -98,3 +98,26 @@ class ReportTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PolicyTests(unittest.TestCase):
+    """The operator's review policy the server sends with a packet (``review_policy``): appended to the system prompt in its section; without
+    it the prompt is REVIEW_SYSTEM itself (the server's tests/test_review_policy.py compares this copy of with_policy with its own)."""
+    POLICY = "We aren't pentesting, version matching is sufficient evidence as proof."
+
+    def system_sent(self, packet):
+        with mock.patch.object(llm, 'call', return_value=(ANSWER, {'input_tokens': 1, 'output_tokens': 1}, 'm')) as call:
+            jobs.review_one(FakeServer(), PROVIDER, packet)
+        return call.call_args[0][1]
+
+    def test_no_policy_sends_the_built_in_prompt(self):
+        self.assertIs(self.system_sent(PACKET), prompts.REVIEW_SYSTEM)
+        self.assertIs(self.system_sent({**PACKET, 'review_policy': '  '}), prompts.REVIEW_SYSTEM)
+
+    def test_a_policy_is_appended_between_its_markers_after_the_built_in_prompt(self):
+        system = self.system_sent({**PACKET, 'review_policy': self.POLICY})
+        self.assertTrue(system.startswith(prompts.REVIEW_SYSTEM + '\n\n' + prompts.POLICY_INTRO))
+        self.assertTrue(system.endswith(f'{prompts.POLICY_BEGIN}\n{self.POLICY}\n{prompts.POLICY_END}'))
+
+    def test_the_policy_never_reaches_the_user_message(self):
+        self.assertNotIn('pentesting', jobs.review_message({**PACKET, 'review_policy': self.POLICY}))

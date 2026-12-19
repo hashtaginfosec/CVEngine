@@ -209,7 +209,7 @@ class NoBypassTests(SimpleTestCase):
     def test_the_reviewer_container_calls_the_model_only_through_its_measured_wrapper_with_its_prompts(self):
         text = (REVIEWER / 'cvengine_reviewer' / 'jobs.py').read_text()
         self.assertEqual(len(re.findall(r'llm\.call\(', text)), 1)  # inside measured_call
-        self.assertIn("measured_call(server, 'finding_review', provider, prompts.REVIEW_SYSTEM", text)
+        self.assertIn("measured_call(server, 'finding_review', provider, prompts.with_policy(prompts.REVIEW_SYSTEM, packet.get('review_policy'))", text)
         self.assertIn("measured_call(server, 'operations_check', provider, prompts.OPS_SYSTEM", text)
         for path in (REVIEWER / 'cvengine_reviewer').glob('*.py'):
             if path.name != 'jobs.py':

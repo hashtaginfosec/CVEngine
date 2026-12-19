@@ -380,6 +380,15 @@ The page has one **Connection** block (provider, API key, address, and a status 
 | **Finding review** | `review_model` | The finding review job. | One larger request per finding, up to the daily cap: a stronger model costs the most here. |
 | **Operations check** | `ops_model` | The operations check job. | A few small requests a day. |
 
+### Review policy
+
+**Review policy** in the **AI reviewer** card (`review_policy` in `GET`/`PUT /cve/api/settings/reviewer`, at most 4000 characters) is your own text about how findings are judged on this server. For example: "A product version inside the affected range is enough to confirm a finding. A lack of private data or of a working exploit lowers the severity; it does not make the finding a false positive."
+
+- **Where it goes.** At the end of the system prompt of the stages that call a finding real or a false positive: `finding_triage` (and its repair), `finding_review` and `host_review` (and its repair), after a fixed introduction and between two markers (`with_policy` in `web/cvengine/ai_prompts.py`; the container holds a copy and a test compares them). The other stages never get it.
+- **What it can change.** The model is told to follow it over the built-in guidance on what makes a finding real or a false positive, on how much evidence is enough and on confidence. It is told that the policy never changes how data from hosts, scanners and feeds is treated (always data) or the answer format. The server's own close rules (`close_gate`: hard evidence, a person's work, planted text) still hold whatever the model answers.
+- **Empty is the default**, and then every prompt is exactly as before. A triage or host review job takes the policy in force when it is queued; the finding review packet carries the policy in force when it is handed out (an older container ignores it).
+- **Only a person changes it**, in the web interface: an agent's change is refused (403), because the policy changes what the reviewer closes by itself. Changing it changes the system prompt, so the provider's prompt cache starts again once.
+
 ### Which model each stage uses
 
 The high-volume stages run on the **bulk model** (`bulk_model` in `GET`/`PUT /cve/api/settings/ai`, the row **High-volume stages (bulk model)**): empty means the provider's cheapest current model, the newest of the cheapest tier of the provider's own model list (`claude-haiku-5-5` on Anthropic, `gpt-5.4-nano` on OpenAI when the list has not been read). A self-hosted server keeps its configured model unless you choose one. The switch **Use the bulk model for high-volume stages** (`use_bulk_model`, default on) sends every stage to the main model when it is off. A model chosen for one job (the Nuclei model, the finding review model) wins over the bulk model. The table is `STAGE_MODEL` in `web/cvengine/ai_routing.py`; a stage it does not name uses the main model.
