@@ -95,7 +95,7 @@ class GateTests(SimpleTestCase):
         g = pr.gate(_rule(FEAT), _rule(dict(FEAT)))
         self.assertTrue(g["rule"]["requires"][0]["can_close"])
         self.assertEqual(g["demoted"], [])
-        self.assertEqual(g["audit"], {"closing": 1, "agreed": 1, "demoted": 0, "had_second": True})
+        self.assertEqual(g["audit"], {"closing": 1, "agreed": 1, "demoted": 0, "had_second": True, "require_second": True})
 
     def test_feature_second_disagrees_demoted(self):
         g = pr.gate(_rule(FEAT), _rule())  # second names no precondition
@@ -120,6 +120,18 @@ class GateTests(SimpleTestCase):
         self.assertFalse(any(r.get("can_close") for r in g["rule"]["requires"]))
         self.assertEqual(g["audit"]["agreed"], 0)
         self.assertFalse(g["audit"]["had_second"])
+        self.assertTrue(g["audit"]["require_second"])
+
+    def test_single_key_closing_kept_without_second(self):  # Q's decision C: require_second=False, no second model needed to close
+        g = pr.gate(_rule(FEAT, OS, MOD), None, require_second=False)
+        reqs = g["rule"]["requires"]
+        self.assertTrue(reqs[0]["can_close"])  # feature closes on the one model's say-so
+        self.assertTrue(reqs[1]["can_close"])  # os too
+        self.assertFalse(reqs[2]["can_close"])  # module still never closes
+        self.assertEqual(g["demoted"], [])
+        self.assertFalse(g["audit"]["require_second"])
+        # a kept closing requirement still closes under gated_verdict
+        self.assertEqual(pr.gated_verdict(g["rule"], {"features": {FEAT["feature"]: "no"}})["state"], "ruled_out")
 
 
 class GatedVerdictTests(SimpleTestCase):

@@ -151,18 +151,22 @@ def _agrees(req, other):
     return False
 
 
-def gate(rule, second):
+def gate(rule, second, require_second=True):
     """``{'rule', 'demoted', 'audit'}``: ``rule`` with a ``can_close`` flag set on every requirement, by the two-key rule. A closing
     requirement keeps ``can_close`` True only where ``second`` (the independent model's rule for the same CVE) names the same precondition;
     otherwise it is demoted (``can_close`` False) and listed in ``demoted``. Non-closing requirements (module) are always ``can_close`` False.
-    Both rules must validate first (the caller checks); a ``second`` of None demotes every closing requirement (no second key = no close)."""
+    Both rules must validate first (the caller checks); a ``second`` of None demotes every closing requirement (no second key = no close).
+
+    ``require_second=False`` is single-key mode (Q's decision C, 2026-12-20): a validated closing requirement keeps ``can_close`` True on the
+    one model's say-so, no second model needed. The two-key safety is off; the remaining guards are ``validate`` (vocab binding), the replay gate
+    and the known-answer cases. ``require_second`` is recorded in ``audit`` so a stored rule shows which mode wrote it. Fork + dev only."""
     second_reqs = (second or {}).get("requires") or []
     out, demoted = [], []
     for req in rule.get("requires") or []:
         req = dict(req)
         if not _closes(req):
             req["can_close"] = False
-        elif any(_agrees(req, o) for o in second_reqs):
+        elif not require_second or any(_agrees(req, o) for o in second_reqs):
             req["can_close"] = True
         else:
             req["can_close"] = False
@@ -171,7 +175,7 @@ def gate(rule, second):
     accepted = {**rule, "requires": out}
     audit = {"closing": sum(1 for r in out if _closes(r)),
              "agreed": sum(1 for r in out if r.get("can_close")),
-             "demoted": len(demoted), "had_second": second is not None}
+             "demoted": len(demoted), "had_second": second is not None, "require_second": require_second}
     return {"rule": accepted, "demoted": demoted, "audit": audit}
 
 
