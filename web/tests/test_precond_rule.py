@@ -88,3 +88,51 @@ class VerdictTests(SimpleTestCase):
     def test_mixed_all_satisfied_is_exposed(self):
         facts = {"features": {"http2": "yes"}, "os": {"family": "windows", "confident": True}, "modules": ["mod_http2"]}
         self.assertEqual(pr.verdict(_rule(FEAT, OS, MOD), facts)["state"], "exposed")
+
+
+class GateTests(SimpleTestCase):
+    def test_feature_second_agrees_can_close(self):
+        g = pr.gate(_rule(FEAT), _rule(dict(FEAT)))
+        self.assertTrue(g["rule"]["requires"][0]["can_close"])
+        self.assertEqual(g["demoted"], [])
+        self.assertEqual(g["audit"], {"closing": 1, "agreed": 1, "demoted": 0, "had_second": True})
+
+    def test_feature_second_disagrees_demoted(self):
+        g = pr.gate(_rule(FEAT), _rule())  # second names no precondition
+        self.assertFalse(g["rule"]["requires"][0]["can_close"])
+        self.assertEqual(len(g["demoted"]), 1)
+
+    def test_os_families_overlap_agrees(self):
+        g = pr.gate(_rule(OS), _rule({"kind": "os", "families": ["windows", "linux"], "quote": "x"}))
+        self.assertTrue(g["rule"]["requires"][0]["can_close"])
+
+    def test_os_families_disjoint_demoted(self):
+        g = pr.gate(_rule(OS), _rule({"kind": "os", "families": ["linux"], "quote": "x"}))
+        self.assertFalse(g["rule"]["requires"][0]["can_close"])
+
+    def test_module_never_closes_never_demoted(self):
+        g = pr.gate(_rule(MOD), _rule(dict(MOD)))
+        self.assertFalse(g["rule"]["requires"][0]["can_close"])
+        self.assertEqual(g["demoted"], [])  # not a closing requirement, so no second key needed
+
+    def test_no_second_demotes_every_closing(self):
+        g = pr.gate(_rule(FEAT, OS), None)
+        self.assertFalse(any(r.get("can_close") for r in g["rule"]["requires"]))
+        self.assertEqual(g["audit"]["agreed"], 0)
+        self.assertFalse(g["audit"]["had_second"])
+
+
+class GatedVerdictTests(SimpleTestCase):
+    def test_agreed_close_still_closes(self):
+        g = pr.gate(_rule(FEAT), _rule(dict(FEAT)))
+        self.assertEqual(pr.gated_verdict(g["rule"], {"features": {"http2": "no"}})["state"], "ruled_out")
+
+    def test_demoted_close_stays_needs_validation(self):
+        g = pr.gate(_rule(FEAT), _rule())  # second disagreed -> demoted
+        out = pr.gated_verdict(g["rule"], {"features": {"http2": "no"}})
+        self.assertEqual(out["state"], "unknown")  # the contradiction cannot close without the second key
+
+    def test_demoted_does_not_fabricate_exposed(self):
+        # feature present (would satisfy) but demoted: must not become a clean exposed that raises confidence
+        g = pr.gate(_rule(FEAT), _rule())
+        self.assertEqual(pr.gated_verdict(g["rule"], {"features": {"http2": "yes"}})["state"], "unknown")

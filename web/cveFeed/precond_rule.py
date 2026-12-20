@@ -125,3 +125,64 @@ def closure_reason(rule, facts):
     """The reason to close, or '' when the rule does not rule the host out. Mirrors platform_precond.closure_reason's contract."""
     out = verdict(rule, facts)
     return f"{CLOSE}: {out['why']}" if out["state"] == "ruled_out" else ""
+
+
+# --- the two-key gate -----------------------------------------------------------------------------------------------------------------------
+# A rule the primary model writes may keep a finding at needs_validation on its own, but a requirement that can CLOSE a finding needs a second,
+# independent model (the 27b) to agree the same precondition applies. Where the 27b does not, the requirement stays in the rule as evidence but
+# is demoted so it can never close (``can_close`` False) -- the host reading still shows, the finding stays open. This is the "two-key" rule from
+# the self-approval gate: fork + dev only; it runs at authoring time, and what it decides is persisted, not recomputed per finding.
+
+def _closes(req):
+    """Whether this requirement, satisfied by a contradicting host fact, could close a finding. A module requirement never closes (absence is
+    not proof), so it needs no second key."""
+    return req.get("kind") in ("feature", "os")
+
+
+def _agrees(req, other):
+    """Whether ``other`` (a requirement from the second model's rule) is the same precondition as ``req``: the same feature, or an OS
+    requirement whose families overlap (the second model need not name the identical set, only agree the flaw is OS-scoped to it)."""
+    if req.get("kind") != other.get("kind"):
+        return False
+    if req["kind"] == "feature":
+        return req.get("feature") == other.get("feature")
+    if req["kind"] == "os":
+        return bool(set(req.get("families") or []) & set(other.get("families") or []))
+    return False
+
+
+def gate(rule, second):
+    """``{'rule', 'demoted', 'audit'}``: ``rule`` with a ``can_close`` flag set on every requirement, by the two-key rule. A closing
+    requirement keeps ``can_close`` True only where ``second`` (the independent model's rule for the same CVE) names the same precondition;
+    otherwise it is demoted (``can_close`` False) and listed in ``demoted``. Non-closing requirements (module) are always ``can_close`` False.
+    Both rules must validate first (the caller checks); a ``second`` of None demotes every closing requirement (no second key = no close)."""
+    second_reqs = (second or {}).get("requires") or []
+    out, demoted = [], []
+    for req in rule.get("requires") or []:
+        req = dict(req)
+        if not _closes(req):
+            req["can_close"] = False
+        elif any(_agrees(req, o) for o in second_reqs):
+            req["can_close"] = True
+        else:
+            req["can_close"] = False
+            demoted.append(req)
+        out.append(req)
+    accepted = {**rule, "requires": out}
+    audit = {"closing": sum(1 for r in out if _closes(r)),
+             "agreed": sum(1 for r in out if r.get("can_close")),
+             "demoted": len(demoted), "had_second": second is not None}
+    return {"rule": accepted, "demoted": demoted, "audit": audit}
+
+
+def gated_verdict(rule, facts):
+    """``verdict`` after the gate: a requirement with ``can_close`` False can never rule the host out, only leave the finding at
+    needs_validation. Use on a gated rule (one ``gate`` produced); an ungated rule (no ``can_close`` keys) behaves like ``verdict``."""
+    demoted = {id(req) for req in (rule.get("requires") or []) if _closes(req) and req.get("can_close") is False}
+    if not demoted:
+        return verdict(rule, facts)
+    # a demoted closing requirement cannot contribute a ruled_out: evaluate the rule with those requirements removed from the close decision
+    keep = [req for req in rule["requires"] if id(req) not in demoted]
+    out = verdict({**rule, "requires": keep}, facts)
+    return out if out["state"] != "exposed" else {"state": "unknown",
+            "why": "a precondition a single model named could close this, but the second model did not agree, so it stays for validation"}
