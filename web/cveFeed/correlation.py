@@ -1827,6 +1827,10 @@ def _record_matches(subdomain, name, version, token, source, product_index,
         if service_features.index().get(cve.id):  # the CVE needs a service feature (HTTP/2): a reading that the host offers it raises the confidence
             confidence, preconditions = service_features.adjust(
                 confidence, service_features.preconditions_for(subdomain, cve), eligible=in_range is not False and status != distro_lib.PATCHED)
+        from cveFeed import platform_precond  # the advisory names an operating system or module the flaw is on (cveFeed.platform_precond)
+        plat = platform_precond.preconditions_for(subdomain, cve)
+        if plat:
+            preconditions = {**preconditions, **platform_precond.evidence_entry(plat)}
         rows.append({
             "cve_entry_id": cve.id, "subdomain_id": subdomain.id, "source": source,
             "matched_product": matched_product[:255], "matched_version": version[:100],
@@ -2098,6 +2102,10 @@ def invalid_identity_reason(match):
         return reason_text()
     from cveFeed import service_features
     reason = service_features.closure_reason(match)  # the CVE needs a service feature (HTTP/2) that fresh, direct readings say the host lacks
+    if reason:
+        return reason
+    from cveFeed import platform_precond
+    reason = platform_precond.closure_reason(match)  # the advisory names an operating system the host's confident OS guess is not one of
     if reason:
         return reason
     reason = library_provenance_reason(match)
