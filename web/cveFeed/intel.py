@@ -1217,9 +1217,38 @@ def convert_affected(entries, assigner=""):
         builds = _builds_beyond(item["ranges"], _exact_builds(entry))
         if builds:  # the whole list of exact builds (correlation.item_verdict compares a version with it)
             item["builds"] = builds
+        _add_preconditions(item, entry)
         if item.get("product") or item.get("package"):
             out.append(item)
     return out[:50]
+
+
+def _str_list(values, limit, count):
+    """A CVE 5 string list (platforms, modules), cleaned and bounded: non-empty strings, each trimmed, de-duplicated in order."""
+    out = []
+    for value in values or []:
+        text = _clean(value, limit)
+        if text and text not in out:
+            out.append(text)
+        if len(out) >= count:
+            break
+    return out
+
+
+def _add_preconditions(item, entry):
+    """Keep the CVE 5 ``affected`` fields that state where the flaw lives but that the ranges do not carry: the operating systems or
+    hardware it names (``platforms``), the sub-components it is in (``modules``), and the applicability statements (``cpes``). Correlation
+    reads these as deterministic preconditions (cveFeed.platform_precond); they were dropped before this, so a Windows-only flaw matched a
+    Linux host on the version alone. Bounded like every other feed field; absent when the record states none."""
+    platforms = _str_list(entry.get("platforms"), 60, 12)
+    if platforms:
+        item["platforms"] = platforms
+    modules = _str_list(entry.get("modules"), 80, 12)
+    if modules:
+        item["modules"] = modules
+    cpes = _str_list(entry.get("cpes"), 200, 24)
+    if cpes:
+        item["cpes"] = cpes
 
 
 def overlay_branch_ranges(cve_id, affected, get=None):
