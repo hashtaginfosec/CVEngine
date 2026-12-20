@@ -390,6 +390,40 @@ def _requires_features(value, problems):
     return out
 
 
+def _precond(value, problems):
+    """``precond`` (cveFeed.precond_rule): the two-key-gated model rule. Per service feature its advisory ``quote`` and ``can_close`` -- whether a
+    host reading may close the match, True only where the second model agreed. ``os`` is an optional operating-system condition; ``meta`` records
+    who wrote it. A trust boundary: shapes that do not fit, and features outside the vocabulary, are dropped."""
+    from cveFeed.service_features import FEATURES
+    if value in (None, {}):
+        return None
+    if not isinstance(value, dict):
+        problems.append('precond is not an object')
+        return None
+    out = {}
+    features = {}
+    raw = value.get('features')
+    if isinstance(raw, dict):
+        for key, detail in list(raw.items())[:len(FEATURES) + 4]:
+            if key in FEATURES and isinstance(detail, dict) and isinstance(detail.get('can_close'), bool):
+                features[key] = {'quote': _text(detail.get('quote', ''), 300) or '', 'can_close': detail['can_close']}
+            else:
+                problems.append(f'precond.features: {str(key)[:24]!r} dropped')
+    if features:
+        out['features'] = features
+    os = value.get('os')
+    if isinstance(os, dict):
+        fams = [f for f in (os.get('families') or []) if isinstance(f, str)][:8]
+        if fams and isinstance(os.get('can_close'), bool):
+            out['os'] = {'families': fams, 'quote': _text(os.get('quote', ''), 300) or '', 'can_close': os['can_close']}
+    meta = value.get('meta')
+    if isinstance(meta, dict):
+        kept = {str(k)[:40]: _text(str(v), 200) or '' for k, v in list(meta.items())[:12]}
+        if kept:
+            out['meta'] = kept
+    return out or None
+
+
 def _text(value, limit):
     from cvengine.ai_providers import clean_text
     return clean_text(value, limit) if isinstance(value, str) else None
@@ -437,7 +471,7 @@ def validate_strategy(obj):
         if isinstance(obj.get(key), list):
             obj[key] = [{k: v for k, v in c.items() if k not in ('how', 'commands')} if isinstance(c, dict) else c for c in obj[key]]
     allowed = {'summary', 'remote_checks', 'local_checks', 'prerequisites', 'false_positive_notes', 'remediation', 'safety',
-               *GUIDANCE_TEXT, *GUIDANCE_LISTS, 'scope', 'components', 'requires_features'}
+               *GUIDANCE_TEXT, *GUIDANCE_LISTS, 'scope', 'components', 'requires_features', 'precond'}
     for key in set(obj) - allowed:
         problems.append(f'unknown key {str(key)[:40]!r} dropped')
     if obj.get('safety', 'read_only') != 'read_only':
@@ -469,7 +503,10 @@ def validate_strategy(obj):
     features = _requires_features(obj.get('requires_features'), problems)
     if features:
         out['requires_features'] = features
-    written = out['identify'] or out['scope'] or any(out[key] for key in GUIDANCE_LISTS)
+    precond = _precond(obj.get('precond'), problems)
+    if precond:
+        out['precond'] = precond
+    written = out['identify'] or out['scope'] or any(out[key] for key in GUIDANCE_LISTS) or features or precond
     if not out['remote_checks'] and not out['local_checks'] and not written:
         return None, problems + ['no usable check or guidance']
     return out, problems
@@ -949,6 +986,11 @@ def merge_strategies(base, extra):
     merged.pop('requires_features', None)
     if base.get('requires_features'):
         merged['requires_features'] = base['requires_features']
+    # the gated model rule (cveFeed.precond_rule) is the model's own and survives a rules refresh: it is kept from whichever side carries it,
+    # the model's (extra) first. Dropping it would silently un-gate a CVE the model had ruled on.
+    merged.pop('precond', None)
+    if extra.get('precond') or base.get('precond'):
+        merged['precond'] = extra.get('precond') or base.get('precond')
     return merged
 
 
