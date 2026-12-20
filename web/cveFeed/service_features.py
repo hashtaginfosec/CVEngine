@@ -266,24 +266,32 @@ def meaning(feature, value):
 
 # --- which CVEs need a feature ---------------------------------------------------------------------------------------------------------
 
-def _from_words(title, description, stated):
+def _from_words(title, description, strategy):
+    """The features a CVE needs: what its words name (``feature_preconditions``), overlaid with the detection record's ``requires_features``. A
+    gated model rule (``strategy['precond']``, cveFeed.precond_rule) owns the features it names -- it carries the advisory quote and the two-key
+    ``can_close`` that decides whether a reading may close the match (``rule_out``). A person's manual record names a feature the words missed and
+    may always close it. ``strategy`` is the whole detection ``strategy`` dict, or None when the CVE is not stored."""
     from cveFeed.detection_classes import feature_preconditions, feature_rule
     found = feature_preconditions(title or '', description or '')
-    if isinstance(stated, dict):
-        for key, needed in stated.items():
+    requires = strategy.get('requires_features') if isinstance(strategy, dict) else None
+    gated = ((strategy.get('precond') or {}).get('features') or {}) if isinstance(strategy, dict) else {}
+    if isinstance(requires, dict):
+        for key, needed in requires.items():
             if key not in FEATURES or not isinstance(needed, bool):
                 continue
             rule = feature_rule(key)
-            if needed and key not in found and rule is not None:
+            if not needed:
+                found.pop(key, None)
+            elif rule is None:
+                continue
+            elif key in gated:  # a gated model rule: its quote, and can_close (two-key agreement) decides whether a reading may close
+                detail = gated[key]
+                found[key] = {'rule': rule['id'], 'quote': str(detail.get('quote') or ''), 'rule_out': bool(detail.get('can_close', False)),
+                              'exposed': tuple(rule['exposed']), 'clears': tuple(rule['rule_out']) if rule['rule_out'] is not None else None}
+            elif key not in found:  # a person's manual record for a feature the words did not name
                 found[key] = {'rule': rule['id'], 'quote': '', 'rule_out': True, 'exposed': tuple(rule['exposed']),
                               'clears': tuple(rule['rule_out']) if rule['rule_out'] is not None else None}
-            elif not needed:
-                found.pop(key, None)
     return {k: v for k, v in found.items() if k in FEATURES}
-
-
-def _stated(strategy):
-    return strategy.get('requires_features') if isinstance(strategy, dict) else None
 
 
 def requirements(cve):
@@ -390,7 +398,7 @@ def _refresh(base, stated):
         qs = CVEEntry.objects.filter(pk__in=list(changed)).filter(words | Q(pk__in=[pk for pk in stated if pk in changed]))
         rows = qs.order_by().values_list('pk', 'title', 'original_description', 'summary').iterator(chunk_size=500)
     for pk, title, description, summary in rows:
-        found = _from_words(title, description or summary, _stated(stated.get(pk)))
+        found = _from_words(title, description or summary, stated.get(pk))
         if found:
             out[pk] = found
     return out, seen
@@ -424,9 +432,12 @@ def index():
                 _INDEX.update(checked=time.monotonic(), stamp=stamp, value=shared['value'], seen=shared['seen'], stated=shared['stated'])
                 return shared['value']
             base = shared
-    # a person's record only (source manual): the rules' own value is the rule below, and a model's answer never sets one (detection.merge_strategies).
-    # Such a record is never empty, so the partial index of filled records (cvedetection_source_filled_idx) finds them: 1.3 s to 2 ms on the live table.
-    stated = dict(CVEDetection.objects.filter(source='manual', strategy__has_key='requires_features').exclude(strategy={})
+    # A person's manual record, or a gated model rule (strategy['precond'], cveFeed.precond_rule): both state the features a flaw needs, and a
+    # reading may close the match (the model rule only where the two-key gate agreed). Both are never empty, so the partial index of filled
+    # records (cvedetection_source_filled_idx) finds them: 1.3 s to 2 ms on the live table.
+    from django.db.models import Q
+    stated = dict(CVEDetection.objects.filter(strategy__has_key='requires_features').exclude(strategy={})
+                  .filter(Q(source='manual') | Q(strategy__has_key='precond'))
                   .values_list('cve_entry_id', 'strategy'))
     out, seen = _refresh(base, stated)
     _INDEX.update(checked=time.monotonic(), stamp=stamp, value=out, seen=seen, stated=stated)

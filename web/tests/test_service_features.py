@@ -214,6 +214,42 @@ class AssessTests(FeatureCase):
         self.assertIsNone(self.state(self.other))
 
 
+class GatedRuleTests(FeatureCase):
+    """A gated model rule (CVEDetection.strategy['precond'], cveFeed.precond_rule) feeds the same feature pipeline a manual record does, but a
+    feature the two-key gate did not agree on (can_close False) can never close a match -- the reading still shows, the match stays open."""
+    QUOTE = 'exploited by sending crafted HTTP/2 frames'
+
+    def gated(self, can_close, cve=None):
+        CVEDetection.objects.create(cve_entry=cve or self.other, source='ai', strategy={
+            'summary': 's', 'requires_features': {'http2': True},
+            'precond': {'features': {'http2': {'quote': self.QUOTE, 'can_close': can_close}}}})
+        service_features.reset_index()
+
+    def test_gated_rule_feeds_requirements_with_its_quote(self):
+        self.gated(can_close=True)
+        req = service_features.requirements(CVEEntry.objects.get(pk=self.other.pk))
+        self.assertIn('http2', req)
+        self.assertEqual(req['http2']['quote'], self.QUOTE)
+        self.assertTrue(req['http2']['rule_out'])
+
+    def test_agreed_rule_closes_on_a_ruling_out_reading(self):
+        self.gated(can_close=True)
+        self.reading(443, 'no', 'ALPN http/1.1')
+        self.assertTrue(service_features.closure_reason(self.fresh(self.match(cve=self.other))))
+
+    def test_demoted_rule_keeps_the_reading_but_never_closes(self):
+        self.gated(can_close=False)  # the second model did not agree
+        self.reading(443, 'no', 'ALPN http/1.1')
+        req = service_features.requirements(CVEEntry.objects.get(pk=self.other.pk))
+        self.assertFalse(req['http2']['rule_out'])  # present as evidence, but cannot close
+        self.assertEqual(service_features.closure_reason(self.fresh(self.match(cve=self.other))), '')
+
+    def test_a_plain_ai_record_without_a_gated_rule_is_ignored(self):
+        CVEDetection.objects.create(cve_entry=self.other, source='ai', strategy={'summary': 's', 'requires_features': {'http2': True}})
+        service_features.reset_index()
+        self.assertNotIn('http2', service_features.requirements(CVEEntry.objects.get(pk=self.other.pk)))
+
+
 class SharedIndexTests(FeatureCase):
     """``service_features.index()`` is shared between processes and refreshed by reading only the CVEs that changed: the same answer as a
     full build, without the prefilter over the whole table (about 30 s on the live install) in every new worker and after every feed sync."""
