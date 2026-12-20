@@ -250,6 +250,46 @@ class GatedRuleTests(FeatureCase):
         self.assertNotIn('http2', service_features.requirements(CVEEntry.objects.get(pk=self.other.pk)))
 
 
+class PrecondStoreTests(FeatureCase):
+    """precond_author.store writes a gated rule onto the detection record; service_features.requirements then reads it."""
+    FEAT = {'kind': 'feature', 'feature': 'http2', 'quote': 'crafted HTTP/2 frames'}
+
+    def rule(self, *reqs):
+        from cveFeed import precond_rule
+        return {'schema': precond_rule.SCHEMA, 'requires': list(reqs)}
+
+    def req(self, cve=None):
+        service_features.reset_index()
+        return service_features.requirements(CVEEntry.objects.get(pk=(cve or self.other).pk))
+
+    def test_store_with_agreeing_second_closes(self):
+        from cveFeed import precond_author
+        stored, _p = precond_author.store(self.other, self.rule(self.FEAT), self.rule(dict(self.FEAT)), {'model': 'primary'})
+        self.assertTrue(stored)
+        self.assertEqual(self.req()['http2']['quote'], 'crafted HTTP/2 frames')
+        self.assertTrue(self.req()['http2']['rule_out'])
+
+    def test_store_with_disagreeing_second_demotes(self):
+        from cveFeed import precond_author
+        stored, _p = precond_author.store(self.other, self.rule(self.FEAT), self.rule(), {'model': 'primary'})
+        self.assertTrue(stored)
+        self.assertFalse(self.req()['http2']['rule_out'])
+
+    def test_store_refuses_to_overwrite_a_manual_record(self):
+        from cveFeed import precond_author
+        CVEDetection.objects.create(cve_entry=self.other, source='manual', strategy={'summary': 's'})
+        stored, problems = precond_author.store(self.other, self.rule(self.FEAT), self.rule(dict(self.FEAT)), None)
+        self.assertFalse(stored)
+        self.assertTrue(any('manual' in p for p in problems))
+
+    def test_stored_precond_survives_a_rules_refresh(self):
+        from cveFeed import detection, precond_author
+        precond_author.store(self.other, self.rule(self.FEAT), self.rule(dict(self.FEAT)), None)
+        row = CVEDetection.objects.get(cve_entry=self.other)
+        merged = detection.merge_strategies(detection.rules_strategy(self.other), row.strategy)
+        self.assertIn('precond', merged)  # the model's gated rule is not dropped by a rules refresh
+
+
 class SharedIndexTests(FeatureCase):
     """``service_features.index()`` is shared between processes and refreshed by reading only the CVEs that changed: the same answer as a
     full build, without the prefilter over the whole table (about 30 s on the live install) in every new worker and after every feed sync."""

@@ -2,7 +2,7 @@
 rule plus host facts into a verdict, and closes a finding only on a host fact that contradicts a requirement. Pure: no database."""
 from django.test import SimpleTestCase
 
-from cveFeed import precond_rule as pr
+from cveFeed import precond_author, precond_rule as pr
 
 
 def _rule(*requires):
@@ -136,3 +136,28 @@ class GatedVerdictTests(SimpleTestCase):
         # feature present (would satisfy) but demoted: must not become a clean exposed that raises confidence
         g = pr.gate(_rule(FEAT), _rule())
         self.assertEqual(pr.gated_verdict(g["rule"], {"features": {"http2": "yes"}})["state"], "unknown")
+
+
+class PrecondBlockTests(SimpleTestCase):
+    def test_agreeing_second_builds_closing_feature(self):
+        precond, requires, problems = precond_author.precond_block(_rule(FEAT), _rule(dict(FEAT)), {"model": "m"})
+        self.assertEqual(precond["features"]["http2"], {"quote": FEAT["quote"], "can_close": True})
+        self.assertEqual(requires, {"http2": True})
+        self.assertEqual(problems, [])
+
+    def test_disagreeing_second_demotes(self):
+        precond, requires, _p = precond_author.precond_block(_rule(FEAT), _rule(), None)
+        self.assertFalse(precond["features"]["http2"]["can_close"])
+        self.assertEqual(requires, {"http2": True})  # still named (evidence), just cannot close
+
+    def test_invalid_primary_returns_none(self):
+        precond, requires, problems = precond_author.precond_block({"schema": "nope", "requires": []}, _rule(), None)
+        self.assertIsNone(precond)
+        self.assertEqual(requires, {})
+        self.assertTrue(problems)
+
+    def test_os_kept_module_dropped(self):
+        precond, requires, _p = precond_author.precond_block(_rule(OS, MOD), _rule(dict(OS)), None)
+        self.assertIn("os", precond)
+        self.assertNotIn("features", precond)  # module is not a feature and never closes
+        self.assertEqual(requires, {})
