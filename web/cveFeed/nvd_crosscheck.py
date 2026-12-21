@@ -100,10 +100,9 @@ def _widen_per_branch(cna_ranges, nvd_ranges):
                     r[key] = nr[key]
         elif _bounded(nr.get("introduced")) is not None and any(_bounded(nr.get(k)) is not None for k in _UPPER_KEYS):
             add = {k: nr[k] for k in ("introduced", *_UPPER_KEYS) if nr.get(k)}
-            out.append(add)
+            out.append(dict(add))
             by_line[line] = len(out) - 1
-            upper = nr.get("fixed") or nr.get("lastAffected")
-            notes.append({"field": "branch", "from": None, "to": f"{nr['introduced']}-{upper}", "line": _line_text(line), "source": NVD_SOURCE})
+            notes.append({"field": "branch", "range": add, "line": _line_text(line), "source": NVD_SOURCE})
     return out, notes
 
 
@@ -131,6 +130,63 @@ def cross_check(affected, nvd_affected):
         existing = list(item.get("nvd_ranges") or [])
         out.append({**item, "ranges": new_ranges, "nvd_ranges": existing + [n for n in notes if n not in existing]})
     return out, changed
+
+
+def _parse_line(text):
+    try:
+        return tuple(int(p) for p in str(text).split("."))
+    except (ValueError, TypeError):
+        return None
+
+
+def reapply(old_affected, new_affected):
+    """Re-apply onto ``new_affected`` the NVD widenings recorded on ``old_affected`` (its ``nvd_ranges`` notes), so a feed re-ingest that
+    rewrites a CVE's ranges does not silently drop them. Unlike the ADP cross-check and ``range_corrections`` (re-applied inside
+    ``entry_from_cve5``), the NVD widening is written by a separate pass and would otherwise be lost on the next refresh.
+
+    A widening lapses — is not re-applied — when the feed has since moved the bound it widened (the ``from`` no longer matches), the same
+    "the feed's new value stands" rule ``range_corrections`` uses. A branch the CNA still omits is re-added from the note's stored range.
+    Pure data, no network."""
+    if not isinstance(old_affected, list) or not isinstance(new_affected, list):
+        return new_affected
+    old_notes = {}
+    for item in old_affected:
+        if isinstance(item, dict) and item.get("nvd_ranges"):
+            old_notes.setdefault(_name(item), []).extend(item["nvd_ranges"])
+    if not old_notes:
+        return new_affected
+    out = []
+    for item in new_affected:
+        notes = old_notes.get(_name(item)) if isinstance(item, dict) else None
+        if not notes:
+            out.append(item)
+            continue
+        ranges = [dict(r) for r in item.get("ranges") or [] if isinstance(r, dict)]
+        by_line = {}
+        for i, r in enumerate(ranges):
+            line = _line(r.get("introduced"))
+            if line is not None:
+                by_line.setdefault(line, i)
+        kept = []
+        for note in notes:
+            line = _parse_line(note.get("line"))
+            if note.get("field") == "branch":
+                rng = note.get("range")
+                if line is not None and line not in by_line and isinstance(rng, dict):
+                    ranges.append(dict(rng))
+                    by_line[line] = len(ranges) - 1
+                    kept.append(note)
+            elif line in by_line:
+                r = ranges[by_line[line]]
+                key = note.get("field")
+                if key in ("introduced", *_UPPER_KEYS) and str(r.get(key)) == str(note.get("from")):  # feed bound unmoved: re-apply
+                    r[key] = note["to"]
+                    kept.append(note)
+        if kept:
+            out.append({**item, "ranges": ranges, "nvd_ranges": kept})
+        else:
+            out.append(item)
+    return out
 
 
 # ----------------------------------------------------------------------------- fetch (CVE id only) and backfill
@@ -216,9 +272,9 @@ def _note_span(note):
         return _bounded(note["to"]), _bounded(note["from"])  # [nvd introduced, cna introduced)
     if note["field"] in _UPPER_KEYS:
         return _bounded(note["from"]), _bounded(note["to"])  # [cna upper, nvd upper)
-    if note["field"] == "branch" and isinstance(note.get("to"), str) and "-" in note["to"]:
-        lo, hi = note["to"].split("-", 1)
-        return _bounded(lo), _bounded(hi)
+    if note["field"] == "branch" and isinstance(note.get("range"), dict):
+        rng = note["range"]
+        return _bounded(rng.get("introduced")), _bounded(rng.get("fixed") or rng.get("lastAffected"))
     return None, None
 
 

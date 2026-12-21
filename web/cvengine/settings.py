@@ -293,6 +293,10 @@ CELERY_BEAT_SCHEDULE = {'cvengine-live-refresh': _livecache.beat_entry(),
 from celery.schedules import crontab as _crontab  # noqa: E402
 CELERY_BEAT_SCHEDULE['celery.backend_cleanup'] = {'task': 'celery.backend_cleanup', 'schedule': _crontab(minute='0', hour='4'),
                                                   'options': {'queue': 'cve_feed_queue', 'expire_seconds': 12 * 3600}}
+# Weekly NVD CPE range cross-check (cveFeed.tasks.crosscheck_nvd): widens stored ranges per branch for the CVEs that have a match, then
+# correlate_refreshed_cves re-matches them. Weekly, off-hours, because keyless NVD is rate limited; CVENGINE_NVD_API_KEY raises the limit.
+CELERY_BEAT_SCHEDULE['cvengine-nvd-crosscheck'] = {'task': 'crosscheck_nvd', 'schedule': _crontab(minute='30', hour='3', day_of_week='sunday'),
+                                                   'options': {'queue': 'cve_feed_queue', 'expire_seconds': 6 * 3600}}
 
 '''
 ROLES and PERMISSIONS

@@ -1690,6 +1690,8 @@ def repair_ranges(limit=200, get=None, workers=8, scan=1000, now=None):
                         new, bare = overlay_from_record(new, doc)
                         from_record = from_record or bare
         new, _corrected = range_corrections.apply(row.cve_id, new)  # a sourced correction of a too-narrow bound stays applied
+        from cveFeed import nvd_crosscheck
+        new = nvd_crosscheck.reapply(row.affected, new)  # an NVD CPE widening stays applied across a re-ingest (it is not re-derived here)
         if new != row.affected:
             sources = list(row.sources or [])
             if from_record and "CVE List V5" not in sources:
@@ -1750,7 +1752,7 @@ def _reread_walk(lane, candidates, reread, limit=200, get=None, workers=4, mater
     past the ``lane`` cursor) are fetched, ``reread(row, doc)`` gives each its new ``affected`` (None: unchanged), and an entry that changes is
     stored with the "CVE List V5" label (what lets a cve.now refresh keep what the record gave, ``keep_published_ranges``), marked for
     re-correlation, and its cached match verdicts are dropped. Returns ``{scanned, updated, failed, failed_ids, done}``."""
-    from cveFeed import range_corrections
+    from cveFeed import nvd_crosscheck, range_corrections
     from cveFeed.models import BackgroundCursor, CVEEntry, MatchVerdict
     rows = list(candidates[:max(1, limit)])
     out = {"scanned": len(rows), "updated": 0, "failed": 0, "failed_ids": [], "skipped": 0, "skipped_ids": [], "done": not rows}
@@ -1779,6 +1781,7 @@ def _reread_walk(lane, candidates, reread, limit=200, get=None, workers=4, mater
         if new is None:
             continue
         new, _corrected = range_corrections.apply(row.cve_id, new)  # a sourced correction of a too-narrow bound stays applied
+        new = nvd_crosscheck.reapply(row.affected, new)  # an NVD CPE widening stays applied across a re-ingest (it is not re-derived here)
         if new != row.affected:
             sources = list(row.sources or [])
             if "CVE List V5" not in sources:
