@@ -129,7 +129,7 @@ def closure_reason(rule, facts):
 
 # --- the two-key gate -----------------------------------------------------------------------------------------------------------------------
 # A rule the primary model writes may keep a finding at needs_validation on its own, but a requirement that can CLOSE a finding needs a second,
-# independent model (the 27b) to agree the same precondition applies. Where the 27b does not, the requirement stays in the rule as evidence but
+# independent model (the second model) to agree the same precondition applies. Where the second model does not, the requirement stays in the rule as evidence but
 # is demoted so it can never close (``can_close`` False) -- the host reading still shows, the finding stays open. This is the "two-key" rule from
 # the self-approval gate: fork + dev only; it runs at authoring time, and what it decides is persisted, not recomputed per finding.
 

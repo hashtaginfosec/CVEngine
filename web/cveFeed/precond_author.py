@@ -1,8 +1,8 @@
 """Write a two-key-gated precondition rule onto a CVE's detection record (rules-only triage, design 2026-12-20).
 
-The model-ask layer (reuse detection_author / ai_providers) gives two rules for one CVE -- the primary model's and the 27b's -- in the
-cveFeed.precond_rule schema. This module turns them into a stored rule: ``validate`` the primary, ``gate`` it against the 27b (a requirement that
-can close a finding keeps that power only where the 27b agrees), build the ``precond`` strategy block, and persist it on the shared CVEDetection
+The model-ask layer (reuse detection_author / ai_providers) gives two rules for one CVE -- the primary model's and the second model's -- in the
+cveFeed.precond_rule schema. This module turns them into a stored rule: ``validate`` the primary, ``gate`` it against the second model (a requirement that
+can close a finding keeps that power only where the second model agrees), build the ``precond`` strategy block, and persist it on the shared CVEDetection
 record so service_features.requirements reads it (Option A). The deterministic engine, not the model, decides every finding after that.
 
 Fork + dev only. A person's manual record is never overwritten. Reversible: delete the record (or the ``precond`` key) to undo."""

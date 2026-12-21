@@ -637,7 +637,7 @@ class TriagePromptTests(unittest.TestCase):
 
 	def test_the_triage_prompt_tells_the_model_to_abstain_on_a_version_alone(self):
 		# issue 210: a model that answered likely on a version inside a range made the finding affected; one paragraph of abstention
-		# took a local 27B model from 7 false affected in 43 to 1
+		# took the second model from 7 false affected in 43 to 1
 		prompt = ai.TRIAGE_SYSTEM_PROMPT
 		self.assertIn('the only evidence is a version inside the advisory range', prompt)
 		self.assertIn('answer needs_validation', prompt)
