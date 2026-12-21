@@ -1,4 +1,6 @@
 """Change 4 (NVD phase): per-branch cross-check of stored CVE ranges against NVD CPE data (cveFeed.nvd_crosscheck)."""
+from unittest import mock
+
 from django.test import SimpleTestCase, TestCase
 
 from cveFeed import nvd_crosscheck
@@ -83,6 +85,50 @@ class NvdCrossCheckTests(SimpleTestCase):
         nvd = [{"product": "lodash", "ranges": [{"introduced": "8.2.0", "fixed": "8.2.20"}]}]
         _out, changed = nvd_crosscheck.cross_check(cna, nvd)
         self.assertEqual(changed, 0)
+
+
+class NvdReapplyTests(SimpleTestCase):
+    def _widened(self):
+        cna = [{"product": "php", "ranges": [{"introduced": "8.2.5", "fixed": "8.2.20"}]}]
+        nvd = [{"product": "php", "ranges": [{"introduced": "8.1.0", "fixed": "8.1.29"}, {"introduced": "8.2.0", "fixed": "8.2.20"}]}]
+        out, _ = nvd_crosscheck.cross_check(cna, nvd)
+        return out
+
+    def test_restores_widening_when_feed_bound_unmoved(self):
+        old = self._widened()
+        fresh = [{"product": "php", "ranges": [{"introduced": "8.2.5", "fixed": "8.2.20"}]}]  # re-ingested, same bound
+        out = nvd_crosscheck.reapply(old, fresh)
+        intros = {r["introduced"] for r in out[0]["ranges"]}
+        self.assertEqual(intros, {"8.2.0", "8.1.0"})  # 8.2 re-widened down, 8.1 branch re-added
+        self.assertTrue(out[0]["nvd_ranges"])
+
+    def test_widening_lapses_when_feed_moved_the_bound(self):
+        old = self._widened()
+        fresh = [{"product": "php", "ranges": [{"introduced": "8.2.7", "fixed": "8.2.20"}]}]  # feed moved introduced
+        out = nvd_crosscheck.reapply(old, fresh)
+        intros = {r["introduced"] for r in out[0]["ranges"]}
+        self.assertIn("8.2.7", intros)   # introduced note lapsed: feed's new bound stands
+        self.assertIn("8.1.0", intros)   # the omitted branch is still re-added
+        self.assertNotIn("8.2.0", intros)
+
+    def test_noop_without_notes(self):
+        fresh = [{"product": "php", "ranges": [{"introduced": "8.2.5", "fixed": "8.2.20"}]}]
+        self.assertEqual(nvd_crosscheck.reapply([{"product": "php", "ranges": []}], fresh), fresh)
+
+
+class NvdTaskTests(TestCase):
+    def test_task_runs_matched_cves_and_shapes_result(self):
+        from cveFeed import tasks
+        from cveFeed.models import CVEEntry, CVEMatch
+        cve = CVEEntry.objects.create(cve_id="CVE-2024-4577", title="t", affected=[])
+        CVEMatch.objects.create(cve_entry=cve)
+        with mock.patch.object(nvd_crosscheck, "backfill",
+                               return_value={"cves": {"CVE-2024-4577": 1}, "hosts": {"p": 2}, "failed": []}) as bf:
+            result = tasks.crosscheck_nvd()
+        bf.assert_called_once()
+        self.assertEqual(bf.call_args.args[0], ["CVE-2024-4577"])
+        self.assertTrue(bf.call_args.kwargs["apply"])
+        self.assertEqual(result, {"widened": 1, "hosts": 2, "failed": 0})
 
 
 class NvdBackfillTests(TestCase):

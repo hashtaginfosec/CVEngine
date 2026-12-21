@@ -925,6 +925,21 @@ def correlate_refreshed_cves(seconds=RECORRELATE_SECONDS, batch=RECORRELATE_BATC
     return {'correlated': done, 'left': left, 'asked': asked}
 
 
+@app.task(name='crosscheck_nvd', bind=False, queue='cve_feed_queue')
+def crosscheck_nvd(limit=None):
+    """Widen stored CVE ranges from NVD CPE applicability, per branch (cveFeed.nvd_crosscheck), for the CVEs that have a match on this
+    instance. Writes the widenings and marks each changed CVE for re-correlation, which correlate_refreshed_cves then picks up. Only the
+    CVE id is sent to NVD; records are cached on disk. Keyless NVD is rate limited (~5 requests / 30 s); set CVENGINE_NVD_API_KEY to raise
+    it. Scheduled weekly (cvengine-nvd-crosscheck); the ADP cross-check and range corrections ride ingestion and need no schedule."""
+    from cveFeed import nvd_crosscheck
+    from cveFeed.models import CVEMatch
+    cve_ids = sorted({i for i in CVEMatch.objects.values_list('cve_entry__cve_id', flat=True) if i})
+    if limit:
+        cve_ids = cve_ids[:int(limit)]
+    result = nvd_crosscheck.backfill(cve_ids, apply=True)
+    return {'widened': len(result['cves']), 'hosts': sum(result['hosts'].values()), 'failed': len(result['failed'])}
+
+
 NEW_CORRELATE_MAX = 2000  # new CVEs one run matches against the inventory (a run of the coverage walk creates up to 1,500)
 NEW_CORRELATE_CHUNK = 200
 
