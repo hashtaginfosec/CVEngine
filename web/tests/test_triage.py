@@ -468,8 +468,13 @@ class VersionOnlyCeilingTests(TriageDbBase):
 		return set(Triage.objects.values_list('classification', flat=True))
 
 	def tech_match(self, name):
-		m = self.match(name)
-		CVEMatch.objects.filter(pk=m.pk).update(source='tech')  # an application fingerprint: not distribution-packaged, so it confirms on version
+		# an application fingerprint (GiveWP): not distribution-packaged, so it confirms on version. The class's default 'nginx' is an OS package
+		# and would be held as backport-uncertain (Q 2026-12-23, split by product), which is a separate case tested below. The CVE's affected
+		# product must match, or the match is closed not applicable before the version policy is reached.
+		cve = CVEEntry.objects.create(cve_id=f'CVE-APP-{name}', cvss=7.5, published_at=timezone.now(),
+									  affected=[{'product': 'GiveWP', 'ranges': [{'introduced': '1.0.0', 'fixed': '3.0.0'}]}])
+		m = self.match(name, cve=cve)
+		CVEMatch.objects.filter(pk=m.pk).update(source='tech', matched_product='GiveWP')
 		return CVEMatch.objects.get(pk=m.pk)
 
 	def test_a_version_in_range_match_is_confirmed_without_a_model_call(self, _log):

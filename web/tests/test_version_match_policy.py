@@ -107,21 +107,39 @@ class VersionConfirmTests(SimpleTestCase):
 
 
 class BackportUncertainTests(SimpleTestCase):
-    """Q, 2026-12-23: an OS/service-package banner (source 'port') whose distribution backport status is unresolved stays needs_validation --
-    the version may be a backported build (the OpenSSH case). Application sources (tech, wp-plugin) are not distribution-packaged, so GiveWP's
-    tech fingerprint with no distro data still confirms."""
+    """Q, 2026-12-23 (split by product): a distribution-packaged OS/service package whose backport status is unresolved stays needs_validation --
+    the version may be a backported build (OpenSSH, OpenSSL, PHP, Apache). This holds whether the version was read from a port banner or a header
+    fingerprint. Applications, plugins and libraries (GiveWP, a WordPress plugin, a JS library) are not distribution-packaged, so their version
+    match with no distro data still confirms."""
 
     def d(self, **kw):
         return {'kind': 'cve_match', 'facts': facts(**kw)}
 
+    def test_is_os_service_package_matches_server_software_not_apps(self):
+        for name in ('OpenSSL', 'Apache HTTP Server', 'PHP', 'php', 'OpenSSH', 'nginx', 'MySQL'):
+            self.assertTrue(triage.is_os_service_package(name), name)
+        for name in ('GiveWP', 'WordPress', 'The Events Calendar', 'Yoast SEO', 'phpMyAdmin', ''):
+            self.assertFalse(triage.is_os_service_package(name), name)
+
     def test_a_port_banner_with_unresolved_distro_is_not_confirmed(self):
+        # a port/service banner is backport-prone whatever its product name
         self.assertTrue(triage.backport_uncertain(facts(source='port', distro_status='no_data')))
         self.assertFalse(triage.version_confirmed(self.d(source='port', distro_status='no_data')))
         self.assertFalse(triage.version_confirmed(self.d(source='port', distro_status='unknown')))
         self.assertEqual(triage.ceiling('cve_match', facts(source='port', distro_status='no_data'))[0], 'needs_validation')
 
-    def test_a_tech_fingerprint_with_no_distro_data_still_confirms(self):
-        # GiveWP: source 'tech', distro_status 'no_data' -- not distribution-packaged, so no backport ambiguity
-        self.assertFalse(triage.backport_uncertain(facts(source='tech', distro_status='no_data')))
-        self.assertTrue(triage.version_confirmed(self.d(source='tech', distro_status='no_data')))
-        self.assertEqual(triage.ceiling('cve_match', facts(source='tech', distro_status='no_data')), ('', ''))
+    def test_an_os_package_read_by_tech_fingerprint_is_not_confirmed(self):
+        # OpenSSL/PHP/Apache via a server header (source 'tech') are distribution-packaged too: same backport ambiguity as the port banner
+        for product in ('OpenSSL', 'PHP', 'Apache HTTP Server'):
+            f = facts(source='tech', distro_status='no_data', product=product)
+            self.assertTrue(triage.backport_uncertain(f), product)
+            self.assertFalse(triage.version_confirmed({'kind': 'cve_match', 'facts': f}), product)
+            self.assertEqual(triage.ceiling('cve_match', f)[0], 'needs_validation', product)
+
+    def test_an_app_or_plugin_version_match_still_confirms(self):
+        # GiveWP (and a bare app name): not distribution-packaged, so no_data distro status is expected and the version match stands
+        for product in ('GiveWP', 'The Events Calendar', ''):
+            f = facts(source='tech', distro_status='no_data', product=product)
+            self.assertFalse(triage.backport_uncertain(f), product)
+            self.assertTrue(triage.version_confirmed({'kind': 'cve_match', 'facts': f}), product)
+            self.assertEqual(triage.ceiling('cve_match', f), ('', ''), product)

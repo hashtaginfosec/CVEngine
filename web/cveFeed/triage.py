@@ -151,8 +151,9 @@ def ceiling(kind, facts):
             return 'needs_validation', ('the only evidence is a version string inside the affected range, and the distribution ships a fixed '
                                         'build for the host\'s release: confirm the installed package build')
         if backport_uncertain(facts):
-            return 'needs_validation', ('the only evidence is a version string from a service banner, and the distribution backport status is '
-                                        'unknown, so a backported fix cannot be ruled out: confirm the installed package build')
+            return 'needs_validation', ('the only evidence is a version string from a banner or header for a distribution-packaged component '
+                                        '(e.g. OpenSSL, PHP, Apache), and the distribution backport status is unknown, so a backported fix cannot '
+                                        'be ruled out: confirm the installed package build')
         if facts.get('version_in_range') is not True:
             return 'needs_validation', 'the only evidence is a version string on a branch the advisory does not list'
     return '', ''
@@ -370,16 +371,33 @@ def version_confirm_on():
     return os.environ.get('CVENGINE_TRIAGE_VERSION_CONFIRM', '').strip().lower() not in ('off', '0', 'false', 'no')
 
 
-_BACKPORT_PRONE_SOURCES = ('port',)  # OS/service-package banners (OpenSSH, nginx, ...): a distribution may ship a backported fix without changing the version
+_BACKPORT_PRONE_SOURCES = ('port',)  # a port/service banner is an OS/service package by nature, whatever its product name
 _UNRESOLVED_DISTRO = ('', 'no_data', 'unknown')
+# Distribution-packaged OS/service software (Q, 2026-12-23: split by product, not by how the version was read): a distro may ship a backported
+# fix without changing the version, so an in-range banner/header version is a lead, not proof. Matched on a product's tokens (exact, so an app
+# like phpMyAdmin whose name merely contains "php" does not match). Seed is what the dev data shows plus the common server/runtime packages that
+# carry the same risk in production; add a name here when a new backport-prone package shows up.
+_OS_PACKAGE_TOKENS = frozenset((
+    'openssh', 'openssl', 'apache', 'httpd', 'php', 'nginx', 'mysql', 'mariadb', 'postgresql', 'postgres', 'python', 'perl', 'ruby', 'node',
+    'nodejs', 'tomcat', 'lighttpd', 'proftpd', 'vsftpd', 'bind', 'samba', 'dovecot', 'exim', 'openvpn', 'curl', 'glibc', 'systemd', 'sudo',
+    'bash', 'sqlite', 'zlib', 'libxml2', 'haproxy', 'squid', 'postfix', 'sendmail', 'redis', 'memcached', 'mongodb', 'elasticsearch'))
+
+
+def is_os_service_package(product):
+    """Whether a product name is distribution-packaged OS/service software (backport-prone). Token-exact so "Apache HTTP Server" and "OpenSSL"
+    match while "phpMyAdmin", "GiveWP" and the like do not."""
+    return bool(_OS_PACKAGE_TOKENS.intersection((product or '').lower().replace('/', ' ').split()))
 
 
 def backport_uncertain(facts):
-    """A version-only match from an OS/service package whose distribution backport status was not resolved (Q, 2026-12-23): the in-range version
-    may be a backport-patched build, so it is a lead, not proof -- it stays needs_validation (version_confirmed skips it, the ceiling caps it)
-    rather than auto-confirming. Application sources (tech, wp-plugin) are not distribution-packaged, so a no_data distro status there is expected
-    and does not make the match uncertain."""
-    return facts.get('source') in _BACKPORT_PRONE_SOURCES and (facts.get('distro_status') or '') in _UNRESOLVED_DISTRO
+    """A version-only match for a distribution-packaged OS/service package whose distribution backport status was not resolved (Q, 2026-12-23):
+    the in-range version may be a backport-patched build, so it is a lead, not proof -- it stays needs_validation (version_confirmed skips it, the
+    ceiling caps it) rather than auto-confirming. A port/service banner counts whatever its product name; a header/fingerprint (tech) counts only
+    when the product is known OS/service software. Applications, plugins and libraries (GiveWP, a WordPress plugin, a JS library) are not
+    distribution-packaged, so a no_data distro status there is expected and the version match stands."""
+    if (facts.get('distro_status') or '') not in _UNRESOLVED_DISTRO:
+        return False
+    return facts.get('source') in _BACKPORT_PRONE_SOURCES or is_os_service_package(facts.get('product'))
 
 
 def version_confirmed(d):
@@ -624,7 +642,8 @@ def describe_cve_match(m):
     names = _names(getattr(sub, 'name', ''), getattr(domain, 'name', ''))
     evidence = getattr(m, 'evidence', None) or {}
     facts = {'version_in_range': m.version_in_range, 'distro_status': getattr(m, 'distro_status', '') or '',
-             'template_result': getattr(m, 'template_result', '') or '', 'source': getattr(m, 'source', '') or ''}
+             'template_result': getattr(m, 'template_result', '') or '', 'source': getattr(m, 'source', '') or '',
+             'product': getattr(m, 'matched_product', '') or ''}  # for backport_uncertain's OS/service-package test
     facts['version_unknown'] = match_policy.is_version_unknown(evidence, m.version_in_range, facts['template_result'], facts['distro_status'])
     if facts['version_unknown'] and match_policy.evidence_flag(evidence, 'java_unknown'):
         facts['java_unknown'] = True  # the Java runtime's version was not read from outside (cveFeed.java_runtime), not a range the advisory lacks
