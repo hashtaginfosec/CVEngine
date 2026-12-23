@@ -391,6 +391,20 @@ def _norm(value, catalogue=False):
     return token
 
 
+_PLUGIN_PREFIX_WORDS = ("wordpress", "plugin")  # CMS/host words a scanner prepends to a plugin's own name ("WordPress plugin Give")
+
+
+def plugin_core_token(name):
+    """``_norm`` of ``name`` with leading CMS/host words removed ("WordPress GiveWP" -> "givewp", "WordPress plugin give" -> "give"), so a
+    versioned sighting of a plugin and a bare sighting of the same plugin reduce to the same token and one drops the other as a lead. '' when
+    nothing descriptive is left or the result is shorter than a real product token. Pure."""
+    words = _WORD_RE.findall((name or "").lower())
+    while len(words) > 1 and words[0] in _PLUGIN_PREFIX_WORDS:
+        words = words[1:]
+    token = "".join(words)
+    return token if len(token) >= _MIN_TOKEN else ""
+
+
 def affected_product_tokens(affected_item):
     """Normalized product/package tokens for one affected entry.
 
@@ -1781,6 +1795,9 @@ def _record_matches(subdomain, name, version, token, source, product_index,
         return 0
     if unversioned is not None:
         unversioned['versioned'].add(token)
+        core = plugin_core_token(name)  # a versioned "WordPress GiveWP" also covers a bare "givewp" lead
+        if core and core != token:
+            unversioned['versioned'].add(core)
     found = 0
     details = {}
     for cve, matched_product, in_range in _match_candidates(
@@ -1864,7 +1881,8 @@ def _unversioned_rows(subdomain, unversioned, product_index, cve_by_id, rows, sc
     from ``_record_matches``). None when the same product was seen with a version on the host, or a version or build range read on the host
     was tested against the CVE (that reading decides), for a CVE the host already has a row of, below ``min_confidence``, or on a name of a vendor's own service (``hosting.vendor_front``: Microsoft 365, a SaaS
     or a PaaS patches its own servers). Returns how many."""
-    pending = [p for p in unversioned['pending'] if p['token'] not in unversioned['versioned']]
+    pending = [p for p in unversioned['pending']
+               if p['token'] not in unversioned['versioned'] and plugin_core_token(p['name']) not in unversioned['versioned']]
     if not pending or UNVERSIONED_CONFIDENCE < min_confidence:
         return 0
     taken = {r["cve_entry_id"] for r in rows if r.get("subdomain_id") == subdomain.id} | unversioned.get('decided', set())

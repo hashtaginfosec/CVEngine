@@ -457,24 +457,29 @@ class RescanTwinTests(TriageDbBase):
 
 @mock.patch('cveFeed.activity.log', return_value=None)
 class VersionOnlyCeilingTests(TriageDbBase):
-	"""A match that stands on a version string alone is needs_validation at most, whatever the model says (issue 210)."""
+	"""Since the version-match policy (Q, 2026-12-17: "version matching is sufficient evidence as proof") a concrete version inside the affected
+	range is confirmed deterministically, in place of the model call (cveFeed.triage.version_confirmed). The ceiling and recap still cap only the
+	two version-only cases that are a lead, not proof: a distribution backport and a version on a branch the advisory does not list (issue 210)."""
 
 	def classes(self):
 		return set(Triage.objects.values_list('classification', flat=True))
 
-	def test_a_version_only_match_the_model_calls_likely_is_kept_as_needs_validation(self, _log):
+	def test_a_version_in_range_match_is_confirmed_without_a_model_call(self, _log):
+		provider = self.provider(reply('likely'))
 		m = self.match('a.tr.test')
-		self.run_all(provider=self.provider(reply('likely')))
+		self.run_all(provider=provider)
 		row = Triage.objects.get(match=m)
 		m.refresh_from_db()
-		self.assertEqual((row.classification, m.ai_verdict), ('needs_validation', 'uncertain'))
-		self.assertIn('version string', row.reason)
-		self.assertIn('AI said likely', row.reason)
+		self.assertEqual((row.classification, m.ai_verdict), ('confirmed', 'affected'))
+		self.assertEqual(provider.complete.call_count, 0)  # the version match is proof; the model is not asked
+		self.assertIn('affected range', row.reason)
 
-	def test_confirmed_from_the_model_is_capped_too(self, _log):
+	def test_the_model_reply_is_not_consulted_for_a_version_in_range_match(self, _log):
+		provider = self.provider(reply('likely_false_positive'))
 		self.match('a.tr.test')
-		self.run_all(provider=self.provider(reply('confirmed')))
-		self.assertEqual(self.classes(), {'needs_validation'})
+		self.run_all(provider=provider)
+		self.assertEqual(self.classes(), {'confirmed'})
+		self.assertEqual(provider.complete.call_count, 0)
 
 	def test_corroborating_evidence_lets_likely_stand(self, _log):
 		for name, kw in (('r.tr.test', {'evidence': {'runzero': True}}), ('h.tr.test', {'source': 'host'}), ('d.tr.test', {'distro_status': 'vulnerable'})):
@@ -490,7 +495,9 @@ class VersionOnlyCeilingTests(TriageDbBase):
 		self.assertEqual(triage.recap_version_only(), 0)
 		self.assertEqual(Triage.objects.get(match=m).classification, 'confirmed')
 
-	def test_an_answer_stored_before_the_ceiling_is_recapped_without_a_model_call(self, _log):
+	def test_recap_leaves_a_version_in_range_answer_alone(self, _log):
+		# a concrete in-range version is confirmed by the version-match policy, not a lead: recap no longer caps it (only backport and
+		# branch-unlisted cases are recapped). A host's own report is likely as before.
 		provider = self.provider(reply('likely'))
 		m = self.match('a.tr.test')
 		other = self.match('b.tr.test')
@@ -500,12 +507,10 @@ class VersionOnlyCeilingTests(TriageDbBase):
 		CVEMatch.objects.filter(pk=m.pk).update(ai_verdict='affected')
 		Triage.objects.filter(match=other).update(classification='likely')
 		calls = provider.complete.call_count
-		self.assertEqual(triage.recap_version_only(), 1)
+		self.assertEqual(triage.recap_version_only(), 0)
 		self.assertEqual(provider.complete.call_count, calls)
-		self.assertEqual(Triage.objects.get(match=m).classification, 'needs_validation')
-		self.assertEqual(CVEMatch.objects.get(pk=m.pk).ai_verdict, 'uncertain')
+		self.assertEqual(Triage.objects.get(match=m).classification, 'likely')  # untouched by recap
 		self.assertEqual(Triage.objects.get(match=other).classification, 'likely')  # a host's own report is not a banner
-		self.assertEqual(triage.recap_version_only(), 0)  # idempotent
 
 	def test_the_stored_verdict_a_new_match_starts_from_does_not_say_affected_for_a_version_only_match(self, _log):
 		# (was a rewrite of every stored verdict by recap_version_only; the verdict has no evidence class, so that also lowered the answer of
@@ -654,14 +659,15 @@ class SignatureCacheTests(TriageDbBase):
 
 	def test_ten_hosts_with_the_same_evidence_are_one_call(self, _log):
 		for n in range(10):
-			self.match(f'h{n}.tr.test')
+			# a branch-unlisted match still goes to the model (a concrete in-range version is now confirmed deterministically, no call)
+			CVEMatch.objects.filter(pk=self.match(f'h{n}.tr.test', in_range=None).pk).update(evidence={'branch_unlisted': True})
 		provider = self.provider()
 		stats = self.run_all(provider=provider)
 		self.assertEqual((stats['asked'], provider.complete.call_count), (1, 1))
 		self.assertEqual(Triage.objects.count(), 10)
 		self.assertEqual(TriageVerdict.objects.count(), 1)
 		self.assertEqual(set(Triage.objects.values_list('verdict_id', flat=True)), {TriageVerdict.objects.get().pk})
-		# the model said likely, and the only evidence is a version string: kept as needs validation (triage.ceiling)
+		# the model said likely, and the only evidence is a version string on an unlisted branch: kept as needs validation (triage.ceiling)
 		self.assertEqual(set(Triage.objects.values_list('classification', flat=True)), {'needs_validation'})
 		self.assertEqual(set(CVEMatch.objects.values_list('ai_verdict', flat=True)), {'uncertain'})
 		self.assertEqual(Triage.objects.first().status, 'triaged')

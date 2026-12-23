@@ -133,10 +133,14 @@ def hard_evidence(kind, facts):
 
 
 def ceiling(kind, facts):
-    """``(level, text)``: the highest classification the evidence supports, or ``('', '')`` when it sets none. The mirror of the floor:
-    a CVE match that stands on a version string alone (``match_policy.version_only``) is needs_validation at most, whatever the model
-    says. Enforced here, in code, because a prompt is a request and a model's stated certainty is not calibrated (it is overconfident
-    on exactly this kind of claim); the evidence class decides, as OpenVEX does with ``under_investigation`` until there is more.
+    """``(level, text)``: the highest classification the evidence supports, or ``('', '')`` when it sets none. The mirror of the floor.
+
+    A version-match policy applies (Q, 2026-12-17: "version matching is sufficient evidence as proof"): a concrete detected version inside a
+    bounded affected range (``version_in_range`` True) is proof the host is affected, so it is NOT capped here -- ``version_confirmed`` confirms
+    it deterministically without a model call, and a match that still reaches the model (e.g. with a service-feature precondition) is only held
+    off false-positive by the floor. Two version-only cases keep the needs-validation cap: a distribution backport (a fixed build is shipped for
+    the host's release, so only the installed build decides it), and a version on a branch the advisory does not list (``branch_unlisted``,
+    ``version_in_range`` unknown) -- a lead to check, not proof.
 
     It still applies to a JavaScript library version read from the served file's own body (``library_body_proven``): what it gives is the
     classification everything else reads (the legacy verdict, heat, paging, standing, score). ``library_rule`` then sets the row's own
@@ -145,7 +149,8 @@ def ceiling(kind, facts):
         if facts.get('distro_status') == 'backport':
             return 'needs_validation', ('the only evidence is a version string inside the affected range, and the distribution ships a fixed '
                                         'build for the host\'s release: confirm the installed package build')
-        return 'needs_validation', 'the only evidence is a version string inside the affected range'
+        if facts.get('version_in_range') is not True:
+            return 'needs_validation', 'the only evidence is a version string on a branch the advisory does not list'
     return '', ''
 
 
@@ -344,6 +349,46 @@ def info_template_outcome():
             'impact': '', 'severity_adjust': 0, 'severity_reason': '', 'remediation': '', 'validation_notes': [], 'invalid_output': False}
 
 
+# A CVE match whose detected version is inside the affected range, read from a version source on the host, is confirmed by the version-match
+# policy (Q, 2026-12-17: "We aren't pentesting, version matching is sufficient evidence as proof"). It is decided by rule, the same for every
+# host (``deterministic-policy``), and no provider call is made -- the opposite of the old post-model cap that held it at needs validation. The
+# precondition rules (cveFeed.service_features / precond_rule) that close a finding on a contradicted precondition run earlier and still win; a
+# version-unknown match (no usable range) is decided above and never reaches this; a distribution backport and a branch-unlisted version are
+# excluded (they are still leads, held by the ceiling). Lack of exploitability may lower severity but never makes such a match a false positive.
+# CVENGINE_TRIAGE_VERSION_CONFIRM=off asks the model again.
+VERSION_CONFIRM_REASON = ('The detected version is inside the affected range, read from a version source on the host. Version matching is '
+                          'sufficient evidence that the host is affected, so it is confirmed without an AI review. Whether the flaw is '
+                          'reachable or exploitable on this host is not visible to a scan and may lower its severity.')
+
+
+def version_confirm_on():
+    import os
+    return os.environ.get('CVENGINE_TRIAGE_VERSION_CONFIRM', '').strip().lower() not in ('off', '0', 'false', 'no')
+
+
+def version_confirmed(d):
+    """Whether a finding is confirmed deterministically by the version-match policy: a ``cve_match`` standing on a concrete version inside a
+    bounded affected range (``version_only`` with ``version_in_range`` True), not patched, not a distribution backport, not a CDN edge's answer
+    (``closure_basis``), its version not unknown, and with no service-feature precondition to weigh (a match with a precondition keeps today's
+    path, so a feature the advisory needs is still established by the model/validation before it is called confirmed). ``d`` is a description
+    from ``describe``. Pure."""
+    if d.get('kind') != 'cve_match' or not version_confirm_on():
+        return False
+    facts = d.get('facts') or {}
+    return (facts.get('version_in_range') is True and bool(facts.get('version_only'))
+            and facts.get('distro_status') not in ('patched', 'backport') and not facts.get('closure_basis')
+            and not facts.get('version_unknown') and not facts.get('preconditions'))
+
+
+def version_confirm_outcome(facts):
+    """The stored answer for a version-match-confirmed finding (``version_confirmed``): confirmed, with the affected range in words. Not a model
+    answer, so nothing of the model is recorded."""
+    span = range_text((facts or {}).get('affected_range') or {})
+    reason = VERSION_CONFIRM_REASON + (f' Affected range: {span}.' if span else '')
+    return {'classification': 'confirmed', 'reason': reason[:700], 'model_classification': '', 'model_reason': '', 'overridden': False,
+            'impact': '', 'severity_adjust': 0, 'severity_reason': '', 'remediation': '', 'validation_notes': [], 'invalid_output': False}
+
+
 def adjusted_severity(base, adjust, has_hard_evidence):
     """The severity (0 info .. 4 critical) after the model's bounded step. One step at most; never above critical; a finding with hard
     evidence is never moved below medium (or below where it already was, when that is lower)."""
@@ -357,7 +402,7 @@ def adjusted_severity(base, adjust, has_hard_evidence):
 def signature_for(kind, fields):
     """The sha1 of the evidence a verdict depends on. Never a host: the same evidence on fifty hosts is one signature."""
     # Change this when the prompt or deterministic decision rules materially change.
-    blob = json.dumps(['decision-v3', kind, fields], sort_keys=True, default=str, separators=(',', ':'))
+    blob = json.dumps(['decision-v4', kind, fields], sort_keys=True, default=str, separators=(',', ':'))
     return hashlib.sha1(blob.encode()).hexdigest()
 
 
@@ -579,6 +624,8 @@ def describe_cve_match(m):
         facts['bundled_inferred'] = True  # a bundled component's version was inferred from the product release (cveFeed.bundled_components)
     facts['version_only'] = match_policy.version_only(getattr(m, 'source', ''), evidence, m.version_in_range, facts['template_result'],
                                                       facts['distro_status'])
+    if facts['version_only'] and m.version_in_range is True:
+        facts['affected_range'] = evidence.get('range') or {}  # for version_confirm_outcome's reason (not a signature field)
     proof = library_proof_of(m, evidence, facts['distro_status'])
     if proof:
         facts['library_proof'] = proof
@@ -2252,31 +2299,39 @@ def _hold(group):
 
 
 def recap_version_only():
-    """Bring the answers stored before the ceiling in line with it (no model call): a triaged CVE match that stands on a version string
-    alone (inside the range, or on a branch no advisory lists) and was classed likely or confirmed becomes needs_validation, with its
-    legacy verdict. A validation hit, a template hit, a distribution listing, a host report and a
-    runZero report are all left as they are, and so is a match whose library version the served file proves (``library_rule``). Idempotent. Returns how many rows changed. (The shared MatchVerdict is not touched: it has
-    no evidence class, so it may be the answer a host with a template hit or a distribution listing earned; ``correlation._seedable``
-    keeps it from seeding a version-only match as affected.)"""
+    """Bring the answers stored before the ceiling in line with it (no model call): a triaged CVE match the ceiling still caps and that was
+    classed likely or confirmed becomes needs_validation, with its legacy verdict. Since the version-match policy (2026-12-17) the ceiling caps
+    only two version-only cases -- a distribution backport (a fixed build is shipped for the host's release) and a version on a branch the
+    advisory does not list -- so a concrete version inside the affected range is left as it is (it is confirmed by ``version_confirmed``, not
+    recapped here). A validation hit, a template hit, a distribution listing, a host report and a runZero report are all left as they are, and so
+    is a match whose library version the served file proves (``library_rule``). Idempotent. Returns how many rows changed. (The shared
+    MatchVerdict is not touched: it has no evidence class, so it may be the answer a host with a template hit or a distribution listing earned;
+    ``correlation._seedable`` keeps it from seeding a version-only match as affected.)"""
     from django.db.models import Q
 
     from cveFeed.models import CVEMatch, Triage
-    limit, text = ceiling('cve_match', {'version_only': True})
-    version = Q(match__version_in_range=True) | Q(match__version_in_range__isnull=True, match__evidence__has_key='branch_unlisted')
+    limit = 'needs_validation'
+    backport_text = ceiling('cve_match', {'version_only': True, 'distro_status': 'backport'})[1]
+    branch_text = ceiling('cve_match', {'version_only': True})[1]  # version_in_range not True: the branch-unlisted case
+    version = (Q(match__version_in_range=True, match__distro_status='backport')
+               | Q(match__version_in_range__isnull=True, match__evidence__has_key='branch_unlisted'))
     rows = (Triage.objects.filter(version, kind='cve_match', status='triaged', classification__in=('likely', 'confirmed'))
             .exclude(validation_status='hit').exclude(match__template_result='vulnerable').exclude(match__distro_status='vulnerable')
             .exclude(match__source='host').exclude(match_policy.evidence_flag_q('host_reported', 'match__'))
             .exclude(match_policy.evidence_flag_q('runzero', 'match__')))  # the key is removed when runZero stops reporting it
-    ids = [pk for pk, source, evidence, in_range, distro in rows.values_list(
+    ids = [(pk, distro) for pk, source, evidence, in_range, distro in rows.values_list(
         'pk', 'match__source', 'match__evidence', 'match__version_in_range', 'match__distro_status')
         if not library_body_proven(source, evidence, in_range, distro)]
     changed = 0
     now = timezone.now()
     for start in range(0, len(ids), CHUNK):
         batch = ids[start:start + CHUNK]
-        matches = list(Triage.objects.filter(pk__in=batch).values_list('match_id', 'reason'))
-        Triage.objects.filter(pk__in=batch).update(classification=limit, updated_at=now)
-        for match_id, reason in matches:
+        pks = [pk for pk, _ in batch]
+        distro_of = {pk: distro for pk, distro in batch}
+        matches = list(Triage.objects.filter(pk__in=pks).values_list('pk', 'match_id', 'reason'))
+        Triage.objects.filter(pk__in=pks).update(classification=limit, updated_at=now)
+        for pk, match_id, reason in matches:
+            text = backport_text if distro_of.get(pk) == 'backport' else branch_text
             CVEMatch.objects.filter(pk=match_id).update(ai_verdict=verdict_for(limit), updated_at=now,
                                                         ai_reason=(f'{text.capitalize()}; kept as {limit.replace("_", " ")}. ' + reason)[:2000])
         changed += len(batch)
@@ -2693,6 +2748,14 @@ def run_triage(pairs, provider=False, scan_id=None):
         if state['provider'] is None:
             stats['not_triaged'] += len(group)
             _mark(group, 'not_triaged')
+            continue
+        if version_confirmed(group[0][1]):
+            # a concrete version inside the affected range: confirmed by the version-match policy in place of the model call (triage is active,
+            # a provider is configured, but no provider call is made and no budget is spent)
+            verdict = known[key] = _store_verdict(key[0], key[1], version_confirm_outcome(group[0][1]['facts']), 'deterministic-policy',
+                                                  (group[0][0].project_id, group[0][0].host))
+            stats['cached'] += len(group)
+            applied += _apply(verdict, group, released)
             continue
         project_id = group[0][0].project_id
         if state['run'] >= cap('TRIAGE_MAX_PER_RUN'):

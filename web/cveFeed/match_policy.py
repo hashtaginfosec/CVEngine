@@ -722,7 +722,7 @@ def unversioned_leads(technologies, ports):
     ``(id, stored name)``) and ``ports`` (pairs of ``(ip address, Port)``). One lead per product, and none for a product some other
     sighting on the same host did give a version, an operating system, or a generic label. Pure, so it is unit tested without a database."""
     from cveFeed.correlation import (_MIN_TOKEN, GENERIC_PRODUCT_TOKENS, _norm, name_matches_token, parse_cpe, parse_version,
-                                     split_name_version, split_port_product, stated_version)
+                                     plugin_core_token, split_name_version, split_port_product, stated_version)
     candidates = []
     for source_id, stored in technologies:
         name, version = split_name_version(stored or '')
@@ -733,7 +733,13 @@ def unversioned_leads(technologies, ports):
         candidates.append((name, parse_version(version) is not None,
                            _lead(name, 'port', port.id, ip=ip, port=port.number, protocol=port.protocol, cpe=(port.cpe or '')[:255],
                                  service=port.service_name or '')))
-    versioned = [_norm(name) for name, has_version, _lead in candidates if has_version and name]
+    versioned = set()
+    for name, has_version, _entry in candidates:
+        if has_version and name:
+            versioned.add(_norm(name))
+            core = plugin_core_token(name)  # a versioned "WordPress GiveWP" also covers a bare "givewp" lead
+            if core:
+                versioned.add(core)
     leads, listed = [], set()
     for name, has_version, lead in candidates:
         token = _norm(name)
@@ -741,7 +747,7 @@ def unversioned_leads(technologies, ports):
                 or is_os_sighting(name, lead.get('cpe', ''))):
             continue
         key = (token, lead['source'], lead.get('ip'), lead.get('port'))
-        if key in listed or any(name_matches_token(token, other) for other in versioned):
+        if key in listed or any(name_matches_token(t, other) for t in (token, plugin_core_token(name)) if t for other in versioned):
             continue
         listed.add(key)
         leads.append(lead)
