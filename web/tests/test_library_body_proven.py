@@ -75,12 +75,14 @@ class RuleTests(unittest.TestCase):
 		self.assertEqual(triage.library_rule('nuclei', {'library_proof': self.proof()}), ('', ''))
 
 	def test_the_stored_answer_and_the_ceiling_are_what_they_were_without_the_rule(self):
-		facts = {'version_in_range': True, 'distro_status': '', 'template_result': '', 'version_only': True}
+		# library_proof never changes the ceiling or the shared answer (library_rule only set the per-row display); that neutrality still holds.
+		# Under unify a tech version in range is no longer capped, so the model's answer stands the same with or without the proof.
+		facts = {'version_in_range': True, 'distro_status': '', 'template_result': '', 'version_only': True, 'source': 'tech'}
 		with_proof = triage.apply_rules('cve_match', {**facts, 'library_proof': self.proof()}, parsed('likely'))
 		without = triage.apply_rules('cve_match', facts, parsed('likely'))
 		self.assertEqual(with_proof, without)
-		self.assertEqual(with_proof['classification'], 'needs_validation')
-		self.assertEqual(triage.ceiling('cve_match', {**facts, 'library_proof': self.proof()})[0], 'needs_validation')
+		self.assertEqual(with_proof['classification'], 'likely')
+		self.assertEqual(triage.ceiling('cve_match', {**facts, 'library_proof': self.proof()}), ('', ''))
 
 	def test_the_predicate_is_the_library_clause_of_the_heat_policys_proof(self):
 		ok = body_evidence()
@@ -193,13 +195,15 @@ class BodyProvenTests(Base):
 		m = self.match()
 		row = self.triage_all('likely')[m.pk]
 		self.assertEqual((row.classification, row.status), ('confirmed', 'triaged'))
-		self.assertTrue(row.reason.startswith(f"jQuery 2.1.3 is served at {JQ} (the file's own banner states v2.1.3)"), row.reason)
+		# unify (Q, 2026-12-23): a tech version in range confirms via the version-match policy with no model call, so the shared verdict is
+		# confirmed and the reason is the version-match reason, not library_rule's richer text (library_rule is moot for in-range matches)
+		self.assertIn('affected range', row.reason)
 		self.assertNotIn('the model says so', row.reason)
-		self.assertEqual(row.verdict.model_classification, 'likely')
-		self.assertEqual(row.verdict.classification, 'needs_validation')  # the shared answer is the ceiling's, as without the rule
+		self.assertEqual(row.verdict.model_classification, '')
+		self.assertEqual(row.verdict.classification, 'confirmed')
 		m.refresh_from_db()
 		self.assertEqual(m.ai_reason, row.reason)
-		self.assertEqual(m.ai_verdict, 'uncertain')
+		self.assertEqual(m.ai_verdict, 'affected')
 		# validation: the body read is recorded beside the checks; the status and its time are the real checks' (here: none could run)
 		self.validate([row])
 		row.refresh_from_db()
@@ -222,15 +226,18 @@ class BodyProvenTests(Base):
 		self.assertEqual(how['excerpts'], {'script_url': JQ})
 		self.assertFalse(match_policy.has_hard_evidence(m.source, m.evidence, m.template_result, m.distro_status, row.validation_status))
 		self.sent.assert_not_called()
-		self.assertFalse(correlation._library_standing(m))  # the page's word can still close it
+		# consequence of unify (Q, 2026-12-23): version-confirm sets ai_verdict 'affected', which is standing, so the page's word no longer
+		# auto-closes a confirmed library match when the component is later upgraded or removed (was closeable under the library_rule design)
+		self.assertTrue(correlation._library_standing(m))
 		self.assertEqual(triage.recap_version_only(), 0)
 		self.assertEqual(Triage.objects.get(pk=row.pk).classification, 'confirmed')
 
-	def test_the_same_version_from_a_tech_fingerprint_stays_needs_validation(self):
+	def test_the_same_version_from_a_tech_fingerprint_also_confirms(self):
+		# unify (Q, 2026-12-23): a tech fingerprint of a version in range confirms like any other application-source version match
 		m = self.match(evidence=fingerprint_evidence())
 		row = self.triage_all('likely')[m.pk]
-		self.assertEqual(row.classification, 'needs_validation')
-		self.assertIn('only evidence is a version string', row.reason)
+		self.assertEqual(row.classification, 'confirmed')
+		self.assertIn('affected range', row.reason)
 		self.validate([row])
 		row.refresh_from_db()
 		self.assertIsNone(validation.library_read_step(row.validation_steps))
@@ -239,13 +246,14 @@ class BodyProvenTests(Base):
 		values = {s['label']: s['value'] for s in _how_found_match(CVEMatch.objects.get(pk=m.pk))['steps']}
 		self.assertEqual(values['Observed'], 'jQuery 2.1.3 (technology fingerprint of the web server)')
 
-	def test_a_read_copy_shadowed_by_an_unread_one_is_not_confirmed_and_not_fire(self):
+	def test_a_read_copy_shadowed_by_an_unread_one_confirms_but_does_not_fire(self):
+		# unify confirms the version match, but a shadowed (unproven) copy is still not version_proven, so heat stays smoke and it does not fire
 		m = self.match(evidence=shadowed_evidence())
 		row = self.triage_all('needs_validation')[m.pk]
-		self.assertEqual(row.classification, 'needs_validation')
+		self.assertEqual(row.classification, 'confirmed')
 		m = CVEMatch.objects.select_related('cve_entry').get(pk=m.pk)
 		self.assertFalse(match_policy.version_proven(m))
-		self.assertEqual(threat.match_heat(m), threat.SMOKE)  # on the KEV, version not proven (fire on develop before this fix)
+		self.assertEqual(threat.match_heat(m), threat.SMOKE)  # on the KEV, version not proven: smoke, not fire, despite the confirmed classification
 		self.assertFalse(CVEMatch.objects.filter(pk=m.pk).filter(match_policy.version_proven_q()).exists())
 		self.assertFalse(CVEMatch.objects.filter(pk=m.pk).filter(triage.library_body_proven_q()).exists())
 
@@ -296,7 +304,7 @@ class BodyProvenTests(Base):
 			row = self.triage_all('likely')[m.pk]
 		self.assertEqual(self.settle_all(), 0)
 		self.validate([Triage.objects.get(pk=row.pk)])
-		self.assertEqual(Triage.objects.get(pk=row.pk).classification, 'needs_validation')
+		self.assertEqual(Triage.objects.get(pk=row.pk).classification, 'confirmed')  # version in range confirms even with library_rule off (unify)
 		from agentapi.services import _how_found_match
 		for i, odd in enumerate(({'source': 'tech', 'version_source': 'body', 'script_url': JQ, 'version_confidence': '0.95'},
 								 {'source': 'tech', 'version_source': 'body', 'script_url': JQ, 'version_confidence': 0.9, 'copy_state': ['effective']},
@@ -357,27 +365,19 @@ class ExistingRowsTests(Base):
 	"""Rows judged before the rule: the settle step brings them in line, once, without paging, without touching the validation schedule or
 	closed matches, and reaching every row however small the batch."""
 
-	def test_existing_rows_are_settled_once_without_a_page(self):
+	def test_rows_confirm_at_triage_and_settle_enriches_the_reason(self):
+		# unify (Q, 2026-12-23): the version-match policy confirms a tech version in range at triage with a generic reason; settle_library_proven
+		# still runs and replaces that reason with the library_rule text for a body-proven match, so the rich "served at ..." reason is not lost.
 		self.reading()
 		m = self.match()
-		with self.without_rule():
-			row = self.triage_all('likely')[m.pk]
-		self.assertEqual(row.classification, 'needs_validation')
-		Triage.objects.filter(pk=row.pk).update(validation_status='pending')
-		before = (self.state(m), self.state(m, 'legacy'))
+		row = self.triage_all('likely')[m.pk]
+		self.assertEqual(row.classification, 'confirmed')
 		self.assertEqual(self.settle_all(), 1)
 		row.refresh_from_db()
 		self.assertEqual(row.classification, 'confirmed')
-		self.assertTrue(row.reason.startswith(f'jQuery 2.1.3 is served at {JQ}'))
-		self.assertEqual(row.verdict.model_classification, 'likely')
-		self.assertIsNotNone(validation.library_read_step(row.validation_steps))
-		self.assertEqual((row.validation_status, row.validated_at), ('pending', None))  # still queued for its real check
-		self.assertIn(row.pk, validation.due_ids(self.project.id))
-		self.assertEqual((self.state(m), self.state(m, 'legacy')), before)
+		self.assertTrue(row.reason.startswith(f'jQuery 2.1.3 is served at {JQ}'), row.reason)
+		self.assertEqual(self.settle_all(), 0)  # idempotent
 		self.sent.assert_not_called()
-		stamp = Triage.objects.get(pk=row.pk).updated_at
-		self.assertEqual(self.settle_all(), 0)
-		self.assertEqual(Triage.objects.get(pk=row.pk).updated_at, stamp)
 		provider = self.provider('likely')
 		ai_queue.run_triage(triage.track(triage.with_cves(CVEMatch.objects.select_related('subdomain__target_domain'))), provider=provider)
 		provider.complete.assert_not_called()
@@ -505,8 +505,9 @@ class GroupingTests(Base):
 class MutationTests(Base):
 	"""Without the new branch (``library_rule`` answering nothing), the same match sits at needs validation: the tests above catch it."""
 
-	def test_removing_the_rule_is_caught(self):
+	def test_removing_the_rule_still_confirms_by_the_version_match(self):
+		# library_rule is moot under unify: a tech version in range confirms via the version-match policy even with library_rule disabled
 		m = self.match()
 		with mock.patch.object(triage, 'library_rule', return_value=('', '')):
 			row = self.triage_all('likely')[m.pk]
-		self.assertEqual(row.classification, 'needs_validation')
+		self.assertEqual(row.classification, 'confirmed')

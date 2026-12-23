@@ -151,7 +151,8 @@ class VersionUnknownTests(Fixture):
 		self.entry.affected = WITH_RANGE
 		self.entry.needs_recorrelation = True
 		self.entry.save()
-		self.assertEqual(correlate_refreshed_cves()['asked'], 1)  # tracked and asked at once (the question waits for the AI reviewer container)
+		# the range now contains the version: the refresh recorrelates and the version-match policy confirms it deterministically, no model call
+		self.assertEqual(correlate_refreshed_cves()['asked'], 0)
 		match = self.only_match()
 		self.assertEqual((match.version_in_range, match.evidence.get('unbounded')), (True, None))
 		self.assertFalse(match_policy.version_unknown(match))
@@ -159,13 +160,13 @@ class VersionUnknownTests(Fixture):
 		self.assertEqual(self.heat_rank(), HEAT_RANK[SMOKE])
 		self.assertEqual(self.host_score(), scoring.CVE_POINTS['smoke'])
 		row = Triage.objects.get(match=match)
-		self.assertEqual((row.classification, row.status), ('', 'pending'))  # the old review state is gone with the old evidence
+		self.assertEqual((row.classification, row.status), ('confirmed', 'triaged'))  # confirmed by the version match, no model needed
 		self.assertNotEqual(match.ai_reason, match_policy.REASON_VERSION_UNKNOWN)
-		# and it is now an ordinary match: the model is asked, and it cannot clear a version inside the range
+		# a later model pass does not reopen it: the stored confirmed verdict stands without another call
 		p = provider()
 		p.complete.return_value = '{"classification": "not_applicable", "reason": "no"}'
-		self.assertEqual(ai_queue.serve(p), 1)
-		self.assertEqual(Triage.objects.get(match=match).classification, 'needs_validation')
+		self.assertEqual(ai_queue.serve(p), 0)
+		self.assertEqual(Triage.objects.get(match=match).classification, 'confirmed')
 
 	def test_a_later_range_that_excludes_the_version_closes_it(self):
 		self.correlate()
@@ -195,7 +196,9 @@ class VersionUnknownTests(Fixture):
 		p = provider()
 		p.complete.return_value = '{"classification": "likely", "reason": "banner matches"}'
 		match = triage.with_cves(CVEMatch.objects.select_related('subdomain__target_domain').filter(pk=ranged.pk))
-		self.assertEqual(ai_queue.run_triage(triage.track(match), provider=p)['asked'], 1)
+		# the version-match policy (Q, 2026-12-17) confirms a concrete version in range deterministically: not asked of the model
+		self.assertEqual(ai_queue.run_triage(triage.track(match), provider=p)['asked'], 0)
+		self.assertEqual(Triage.objects.get(match_id=ranged.pk).classification, 'confirmed')
 
 	def test_a_non_kev_cve_without_a_range_still_makes_no_match(self):
 		self.entry.kev = False
