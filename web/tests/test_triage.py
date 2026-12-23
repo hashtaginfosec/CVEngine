@@ -458,15 +458,23 @@ class RescanTwinTests(TriageDbBase):
 @mock.patch('cveFeed.activity.log', return_value=None)
 class VersionOnlyCeilingTests(TriageDbBase):
 	"""Since the version-match policy (Q, 2026-12-17: "version matching is sufficient evidence as proof") a concrete version inside the affected
-	range is confirmed deterministically, in place of the model call (cveFeed.triage.version_confirmed). The ceiling and recap still cap only the
-	two version-only cases that are a lead, not proof: a distribution backport and a version on a branch the advisory does not list (issue 210)."""
+	range, read from an application source (tech, wp-plugin), is confirmed deterministically in place of the model call
+	(cveFeed.triage.version_confirmed). The ceiling and recap still cap three version-only cases that are a lead, not proof: a distribution
+	backport, an OS/service-package banner whose backport status is unresolved (source 'port' with no_data/unknown distro, Q 2026-12-23), and a
+	version on a branch the advisory does not list (issue 210). The default self.match fixture is source 'port'/no_data, so it keeps the model
+	path; a confirm test sets source 'tech'."""
 
 	def classes(self):
 		return set(Triage.objects.values_list('classification', flat=True))
 
+	def tech_match(self, name):
+		m = self.match(name)
+		CVEMatch.objects.filter(pk=m.pk).update(source='tech')  # an application fingerprint: not distribution-packaged, so it confirms on version
+		return CVEMatch.objects.get(pk=m.pk)
+
 	def test_a_version_in_range_match_is_confirmed_without_a_model_call(self, _log):
 		provider = self.provider(reply('likely'))
-		m = self.match('a.tr.test')
+		m = self.tech_match('a.tr.test')
 		self.run_all(provider=provider)
 		row = Triage.objects.get(match=m)
 		m.refresh_from_db()
@@ -476,10 +484,16 @@ class VersionOnlyCeilingTests(TriageDbBase):
 
 	def test_the_model_reply_is_not_consulted_for_a_version_in_range_match(self, _log):
 		provider = self.provider(reply('likely_false_positive'))
-		self.match('a.tr.test')
+		self.tech_match('a.tr.test')
 		self.run_all(provider=provider)
 		self.assertEqual(self.classes(), {'confirmed'})
 		self.assertEqual(provider.complete.call_count, 0)
+
+	def test_a_port_banner_with_unresolved_distro_stays_needs_validation(self, _log):
+		# the OpenSSH case: a service banner version in range, distro backport status unknown -> model path, capped at needs validation
+		self.match('a.tr.test')  # default source 'port', distro_status 'no_data'
+		self.run_all(provider=self.provider(reply('likely')))
+		self.assertEqual(self.classes(), {'needs_validation'})
 
 	def test_corroborating_evidence_lets_likely_stand(self, _log):
 		for name, kw in (('r.tr.test', {'evidence': {'runzero': True}}), ('h.tr.test', {'source': 'host'}), ('d.tr.test', {'distro_status': 'vulnerable'})):
@@ -606,8 +620,10 @@ class VersionOnlyCeilingTests(TriageDbBase):
 		self.assertEqual(triage.ceiling('cve_match', {'version_only': True})[0], 'needs_validation')
 		self.assertEqual(triage.ceiling('cve_match', {'version_only': False}), ('', ''))
 		self.assertEqual(triage.ceiling('nuclei', {'version_only': True}), ('', ''))
-		out = triage.apply_rules('cve_match', {'version_in_range': True, 'version_only': True}, parsed('likely'))
-		self.assertEqual((out['classification'], out['overridden']), ('needs_validation', True))
+		out = triage.apply_rules('cve_match', {'version_in_range': True, 'version_only': True, 'source': 'port', 'distro_status': 'no_data'}, parsed('likely'))
+		self.assertEqual((out['classification'], out['overridden']), ('needs_validation', True))  # port banner, backport status unknown
+		tech = triage.apply_rules('cve_match', {'version_in_range': True, 'version_only': True, 'source': 'tech'}, parsed('likely'))
+		self.assertEqual(tech['classification'], 'likely')  # an application fingerprint is not capped; version_confirmed handles the confirm upstream
 
 
 @mock.patch('cveFeed.activity.log', return_value=None)

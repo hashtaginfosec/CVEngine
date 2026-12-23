@@ -138,9 +138,10 @@ def ceiling(kind, facts):
     A version-match policy applies (Q, 2026-12-17: "version matching is sufficient evidence as proof"): a concrete detected version inside a
     bounded affected range (``version_in_range`` True) is proof the host is affected, so it is NOT capped here -- ``version_confirmed`` confirms
     it deterministically without a model call, and a match that still reaches the model (e.g. with a service-feature precondition) is only held
-    off false-positive by the floor. Two version-only cases keep the needs-validation cap: a distribution backport (a fixed build is shipped for
-    the host's release, so only the installed build decides it), and a version on a branch the advisory does not list (``branch_unlisted``,
-    ``version_in_range`` unknown) -- a lead to check, not proof.
+    off false-positive by the floor. Three version-only cases keep the needs-validation cap: a distribution backport (a fixed build is shipped for
+    the host's release, so only the installed build decides it); an OS/service-package match whose distribution backport status is unresolved
+    (``backport_uncertain`` -- a banner version may be a backported build, Q 2026-12-23); and a version on a branch the advisory does not list
+    (``branch_unlisted``, ``version_in_range`` unknown) -- each a lead to check, not proof.
 
     It still applies to a JavaScript library version read from the served file's own body (``library_body_proven``): what it gives is the
     classification everything else reads (the legacy verdict, heat, paging, standing, score). ``library_rule`` then sets the row's own
@@ -149,6 +150,9 @@ def ceiling(kind, facts):
         if facts.get('distro_status') == 'backport':
             return 'needs_validation', ('the only evidence is a version string inside the affected range, and the distribution ships a fixed '
                                         'build for the host\'s release: confirm the installed package build')
+        if backport_uncertain(facts):
+            return 'needs_validation', ('the only evidence is a version string from a service banner, and the distribution backport status is '
+                                        'unknown, so a backported fix cannot be ruled out: confirm the installed package build')
         if facts.get('version_in_range') is not True:
             return 'needs_validation', 'the only evidence is a version string on a branch the advisory does not list'
     return '', ''
@@ -366,18 +370,30 @@ def version_confirm_on():
     return os.environ.get('CVENGINE_TRIAGE_VERSION_CONFIRM', '').strip().lower() not in ('off', '0', 'false', 'no')
 
 
+_BACKPORT_PRONE_SOURCES = ('port',)  # OS/service-package banners (OpenSSH, nginx, ...): a distribution may ship a backported fix without changing the version
+_UNRESOLVED_DISTRO = ('', 'no_data', 'unknown')
+
+
+def backport_uncertain(facts):
+    """A version-only match from an OS/service package whose distribution backport status was not resolved (Q, 2026-12-23): the in-range version
+    may be a backport-patched build, so it is a lead, not proof -- it stays needs_validation (version_confirmed skips it, the ceiling caps it)
+    rather than auto-confirming. Application sources (tech, wp-plugin) are not distribution-packaged, so a no_data distro status there is expected
+    and does not make the match uncertain."""
+    return facts.get('source') in _BACKPORT_PRONE_SOURCES and (facts.get('distro_status') or '') in _UNRESOLVED_DISTRO
+
+
 def version_confirmed(d):
     """Whether a finding is confirmed deterministically by the version-match policy: a ``cve_match`` standing on a concrete version inside a
     bounded affected range (``version_only`` with ``version_in_range`` True), not patched, not a distribution backport, not a CDN edge's answer
-    (``closure_basis``), its version not unknown, and with no service-feature precondition to weigh (a match with a precondition keeps today's
-    path, so a feature the advisory needs is still established by the model/validation before it is called confirmed). ``d`` is a description
-    from ``describe``. Pure."""
+    (``closure_basis``), its version not unknown, with no service-feature precondition to weigh (a match with a precondition keeps today's
+    path, so a feature the advisory needs is still established by the model/validation before it is called confirmed), and not a
+    backport-uncertain OS/service-package match (``backport_uncertain``). ``d`` is a description from ``describe``. Pure."""
     if d.get('kind') != 'cve_match' or not version_confirm_on():
         return False
     facts = d.get('facts') or {}
     return (facts.get('version_in_range') is True and bool(facts.get('version_only'))
             and facts.get('distro_status') not in ('patched', 'backport') and not facts.get('closure_basis')
-            and not facts.get('version_unknown') and not facts.get('preconditions'))
+            and not facts.get('version_unknown') and not facts.get('preconditions') and not backport_uncertain(facts))
 
 
 def version_confirm_outcome(facts):
@@ -608,7 +624,7 @@ def describe_cve_match(m):
     names = _names(getattr(sub, 'name', ''), getattr(domain, 'name', ''))
     evidence = getattr(m, 'evidence', None) or {}
     facts = {'version_in_range': m.version_in_range, 'distro_status': getattr(m, 'distro_status', '') or '',
-             'template_result': getattr(m, 'template_result', '') or ''}
+             'template_result': getattr(m, 'template_result', '') or '', 'source': getattr(m, 'source', '') or ''}
     facts['version_unknown'] = match_policy.is_version_unknown(evidence, m.version_in_range, facts['template_result'], facts['distro_status'])
     if facts['version_unknown'] and match_policy.evidence_flag(evidence, 'java_unknown'):
         facts['java_unknown'] = True  # the Java runtime's version was not read from outside (cveFeed.java_runtime), not a range the advisory lacks

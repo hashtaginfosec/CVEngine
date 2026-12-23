@@ -104,3 +104,24 @@ class VersionConfirmTests(SimpleTestCase):
             self.assertFalse(triage.version_confirmed(self.d()))
         finally:
             del os.environ['CVENGINE_TRIAGE_VERSION_CONFIRM']
+
+
+class BackportUncertainTests(SimpleTestCase):
+    """Q, 2026-12-23: an OS/service-package banner (source 'port') whose distribution backport status is unresolved stays needs_validation --
+    the version may be a backported build (the OpenSSH case). Application sources (tech, wp-plugin) are not distribution-packaged, so GiveWP's
+    tech fingerprint with no distro data still confirms."""
+
+    def d(self, **kw):
+        return {'kind': 'cve_match', 'facts': facts(**kw)}
+
+    def test_a_port_banner_with_unresolved_distro_is_not_confirmed(self):
+        self.assertTrue(triage.backport_uncertain(facts(source='port', distro_status='no_data')))
+        self.assertFalse(triage.version_confirmed(self.d(source='port', distro_status='no_data')))
+        self.assertFalse(triage.version_confirmed(self.d(source='port', distro_status='unknown')))
+        self.assertEqual(triage.ceiling('cve_match', facts(source='port', distro_status='no_data'))[0], 'needs_validation')
+
+    def test_a_tech_fingerprint_with_no_distro_data_still_confirms(self):
+        # GiveWP: source 'tech', distro_status 'no_data' -- not distribution-packaged, so no backport ambiguity
+        self.assertFalse(triage.backport_uncertain(facts(source='tech', distro_status='no_data')))
+        self.assertTrue(triage.version_confirmed(self.d(source='tech', distro_status='no_data')))
+        self.assertEqual(triage.ceiling('cve_match', facts(source='tech', distro_status='no_data')), ('', ''))
